@@ -1,0 +1,41 @@
+services:
+  labwatch:
+    build: .
+    container_name: labwatch
+    restart: unless-stopped
+    ports:
+      - "${LABWATCH_PORT:-9090}:3000"
+    environment:
+      LABWATCH_DB_PATH: /app/data/labwatch.db
+      LABWATCH_API_KEY: "${LABWATCH_API_KEY:-}"
+    volumes:
+      - labwatch_data:/app/data
+
+  # Optional sidecar to monitor the Docker host itself.
+  # Start with: docker compose --profile agent up -d --build
+  labwatch-agent:
+    profiles: ["agent"]
+    build: ./agent
+    container_name: labwatch-agent
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    depends_on:
+      labwatch:
+        condition: service_healthy
+    environment:
+      LABWATCH_URL: "http://127.0.0.1:${LABWATCH_PORT:-9090}"
+      LABWATCH_API_KEY: "${LABWATCH_API_KEY:-}"
+      HOSTNAME: "${LABWATCH_HOSTNAME:-docker-srv01}"
+      LABWATCH_INTERVAL: 30
+      LABWATCH_AUTH_LOG: /host-logs/auth.log
+      LABWATCH_UFW_LOG: /host-logs/ufw.log
+      LABWATCH_STATE_FILE: /var/lib/labwatch/collector-state.json
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log:/host-logs:ro
+      - labwatch_agent_state:/var/lib/labwatch
+
+volumes:
+  labwatch_data: {}
+  labwatch_agent_state: {}

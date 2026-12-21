@@ -1,0 +1,20 @@
+[Unit]
+Description=LabWatch Linux Security Telemetry Collector
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/labwatch/collector.env
+ExecStart=/usr/bin/python3 /opt/labwatch/collector.py
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# Note: reading /var/log/auth.log, /var/log/ufw.log, docker socket, and ss -p
+# typically requires root or membership in adm + docker groups.
+User=root
+
+[Install]
+WantedBy=multi-user.target
