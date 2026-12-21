@@ -12,9 +12,21 @@ RestartSec=10
 StandardOutput=journal
 StandardError=journal
 
-# Note: reading /var/log/auth.log, /var/log/ufw.log, docker socket, and ss -p
-# typically requires root or membership in adm + docker groups.
+# Recommended: create a dedicated service user (`labwatch`) with `adm` and `docker` group membership
+# instead of root where permitted by your log/socket permissions:
+# User=labwatch
+# SupplementaryGroups=adm docker systemd-journal
 User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+ReadOnlyPaths=/var/log
+ReadWritePaths=/var/lib/labwatch
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

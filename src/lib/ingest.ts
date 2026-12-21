@@ -1,4 +1,5 @@
 import { getDb } from "./db";
+import { sanitizeControlChars } from "./network";
 import { getServiceName, isExposedAllInterfaces } from "./services";
 import type {
   IngestDockerInput,
@@ -32,7 +33,7 @@ function validSeverity(val?: string, fallback: Severity = "Medium"): Severity {
 
 export function ingestPayload(payload: IngestPayload): IngestResult {
   const db = getDb();
-  const hostname = (payload.hostname || "").trim();
+  const hostname = sanitizeControlChars((payload.hostname || "").trim(), 128);
   if (!hostname) {
     throw new Error("hostname is required");
   }
@@ -129,8 +130,8 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
         last_seen = excluded.last_seen
     `).run(
       hostname,
-      (payload.ip_address || "").trim() || "unknown",
-      (payload.os_info || "").trim() || "Linux",
+      sanitizeControlChars((payload.ip_address || "").trim(), 45) || "unknown",
+      sanitizeControlChars((payload.os_info || "").trim(), 128) || "Linux",
       nowIso
     );
 
@@ -138,11 +139,11 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
     for (const ev of sshBatch) {
       const ts = normalizeTs(ev.timestamp);
       const eventType = ev.event_type || "failed_password";
-      const username = (ev.username || "unknown").trim();
-      const sourceIp = (ev.source_ip || "local").trim();
-      const port = Number.isFinite(ev.port) ? Number(ev.port) : 22;
-      const authMethod = (ev.auth_method || "").trim();
-      const command = (ev.command || "").trim();
+      const username = sanitizeControlChars((ev.username || "unknown").trim(), 64) || "unknown";
+      const sourceIp = sanitizeControlChars((ev.source_ip || "local").trim(), 45) || "local";
+      const port = Number.isFinite(ev.port) ? Math.min(65535, Math.max(0, Math.round(Number(ev.port)))) : 22;
+      const authMethod = sanitizeControlChars((ev.auth_method || "").trim(), 64);
+      const command = sanitizeControlChars((ev.command || "").trim(), 512);
 
       let defaultSev: Severity = "Medium";
       if (eventType === "failed_password" || eventType === "invalid_user") {
@@ -159,11 +160,13 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
       }
 
       const severity = validSeverity(ev.severity, defaultSev);
-      const rawLog =
+      const rawLog = sanitizeControlChars(
         ev.raw_log ||
-        (eventType === "sudo_escalation"
-          ? `${hostname} sudo: ${username} : USER=root ; COMMAND=${command}`
-          : `${hostname} sshd: ${eventType} for ${username} from ${sourceIp} port ${port}`);
+          (eventType === "sudo_escalation"
+            ? `${hostname} sudo: ${username} : USER=root ; COMMAND=${command}`
+            : `${hostname} sshd: ${eventType} for ${username} from ${sourceIp} port ${port}`),
+        4096
+      );
 
       insertSsh.run(
         ts,
@@ -215,16 +218,18 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
     for (const ev of ufwBatch) {
       const ts = normalizeTs(ev.timestamp);
       const action = String(ev.action || "BLOCK").toUpperCase() === "ALLOW" ? "ALLOW" : "BLOCK";
-      const sourceIp = (ev.source_ip || "unknown").trim();
-      const destPort = Number.isFinite(ev.dest_port) ? Number(ev.dest_port) : 0;
-      const sourcePort = Number.isFinite(ev.source_port) ? Number(ev.source_port) : 0;
-      const protocol = (ev.protocol || "TCP").toUpperCase();
-      const ifaceIn = (ev.interface_in || "eth0").trim();
-      const ifaceOut = (ev.interface_out || "").trim();
-      const destIp = (ev.dest_ip || "").trim();
-      const rawLog =
+      const sourceIp = sanitizeControlChars((ev.source_ip || "unknown").trim(), 45) || "unknown";
+      const destPort = Number.isFinite(ev.dest_port) ? Math.min(65535, Math.max(0, Math.round(Number(ev.dest_port)))) : 0;
+      const sourcePort = Number.isFinite(ev.source_port) ? Math.min(65535, Math.max(0, Math.round(Number(ev.source_port)))) : 0;
+      const protocol = (ev.protocol || "TCP").toUpperCase() === "UDP" ? "UDP" : "TCP";
+      const ifaceIn = sanitizeControlChars((ev.interface_in || "eth0").trim(), 32);
+      const ifaceOut = sanitizeControlChars((ev.interface_out || "").trim(), 32);
+      const destIp = sanitizeControlChars((ev.dest_ip || "").trim(), 45);
+      const rawLog = sanitizeControlChars(
         ev.raw_log ||
-        `${hostname} kernel: [UFW ${action}] IN=${ifaceIn} OUT=${ifaceOut} SRC=${sourceIp} DST=${destIp} PROTO=${protocol} SPT=${sourcePort} DPT=${destPort}`;
+          `${hostname} kernel: [UFW ${action}] IN=${ifaceIn} OUT=${ifaceOut} SRC=${sourceIp} DST=${destIp} PROTO=${protocol} SPT=${sourcePort} DPT=${destPort}`,
+        4096
+      );
 
       insertUfw.run(
         ts,
@@ -312,13 +317,15 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
     // 4. Docker ingestion
     const seenContainerIds: string[] = [];
     for (const c of dockerBatch) {
-      const cid = String(c.container_id || "").trim();
-      const name = String(c.name || cid).trim();
+      const cid = sanitizeControlChars(String(c.container_id || "").trim(), 64);
+      const name = sanitizeControlChars(String(c.name || cid).trim(), 128);
       if (!cid || !name) continue;
       seenContainerIds.push(cid);
 
-      const status = String(c.status || "unknown").toLowerCase();
-      const ports = Array.isArray(c.ports) ? c.ports.map(String) : [];
+      const status = sanitizeControlChars(String(c.status || "unknown").toLowerCase(), 32);
+      const ports = Array.isArray(c.ports)
+        ? c.ports.slice(0, 64).map((p) => sanitizeControlChars(String(p), 128))
+        : [];
       const privileged = c.privileged ? 1 : 0;
       const exposedAll = ports.some(
         (p) =>
@@ -329,18 +336,20 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
       )
         ? 1
         : 0;
+      const imageSafe = sanitizeControlChars(c.image || "unknown", 256);
+      const detailSafe = sanitizeControlChars(c.state_detail || status, 128);
 
       upsertDocker.run(
         hostname,
         cid,
         name,
-        c.image || "unknown",
+        imageSafe,
         status,
-        c.state_detail || status,
+        detailSafe,
         Number.isFinite(c.uptime_seconds) ? Math.max(0, Number(c.uptime_seconds)) : 0,
-        Number.isFinite(c.cpu_percent) ? Number(c.cpu_percent) : 0,
-        Number.isFinite(c.mem_usage_mb) ? Number(c.mem_usage_mb) : 0,
-        Number.isFinite(c.mem_limit_mb) ? Number(c.mem_limit_mb) : 0,
+        Number.isFinite(c.cpu_percent) ? Math.max(0, Number(c.cpu_percent)) : 0,
+        Number.isFinite(c.mem_usage_mb) ? Math.max(0, Number(c.mem_usage_mb)) : 0,
+        Number.isFinite(c.mem_limit_mb) ? Math.max(0, Number(c.mem_limit_mb)) : 0,
         JSON.stringify(ports),
         privileged,
         exposedAll,
@@ -355,8 +364,8 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
           "",
           "Docker",
           "container_unhealthy",
-          `Container ${name} is ${status} (${c.state_detail || status})`,
-          `Image ${c.image || "unknown"} on ${hostname} reported non-running state.`,
+          `Container ${name} is ${status} (${detailSafe})`,
+          `Image ${imageSafe} on ${hostname} reported non-running state.`,
           status === "dead" ? "Critical" : "High",
           nowIso
         );
@@ -406,12 +415,12 @@ export function ingestPayload(payload: IngestPayload): IngestResult {
     // 5. Listening Ports ingestion & drift detection
     const seenPortKeys = new Set<string>();
     for (const p of portsBatch) {
-      const protocol = String(p.protocol || "tcp").toLowerCase();
-      const bindAddress = String(p.bind_address || "0.0.0.0").trim();
+      const protocol = String(p.protocol || "tcp").toLowerCase() === "udp" ? "udp" : "tcp";
+      const bindAddress = sanitizeControlChars(String(p.bind_address || "0.0.0.0").trim(), 48);
       const port = Number(p.port);
-      if (!Number.isFinite(port) || port <= 0) continue;
-      const processName = String(p.process_name || "unknown").trim();
-      const pid = Number.isFinite(p.pid) ? Number(p.pid) : 0;
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
+      const processName = sanitizeControlChars(String(p.process_name || "unknown").trim(), 64) || "unknown";
+      const pid = Number.isFinite(p.pid) ? Math.max(0, Math.round(Number(p.pid))) : 0;
 
       seenPortKeys.add(`${protocol}:${bindAddress}:${port}`);
       upsertPort.run(hostname, protocol, bindAddress, port, processName, pid, nowIso, nowIso);

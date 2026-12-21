@@ -61,3 +61,24 @@ body {
 *::-webkit-scrollbar-thumb:hover {
   background-color: #3f3f46;
 }
+
+@keyframes edgeFlow {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.topology-edge-animated {
+  stroke-dasharray: 8 6;
+  animation: edgeFlow 1.15s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topology-edge-animated {
+    animation: none;
+  }
+}
+

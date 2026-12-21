@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 
 function isoAgo(minutesAgo: number): string {
@@ -328,3 +329,275 @@ export function seedDatabase(db: Database.Database): void {
     insertEvent.run(e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[0]);
   }
 }
+
+export function seedV2Defaults(db: Database.Database): void {
+  const existingWebhooks = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM webhooks`).get() as { cnt: number }
+  ).cnt;
+
+  let discordId: number | null = null;
+  let slackId: number | null = null;
+
+  if (existingWebhooks === 0) {
+    const insertWebhook = db.prepare(`
+      INSERT INTO webhooks (name, provider, url, enabled, secret_header, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const discordRes = insertWebhook.run(
+      "Discord #sec-alerts",
+      "discord",
+      "https://discord.com/api/webhooks/1234567890/sample-labwatch-token",
+      0,
+      "",
+      isoAgo(60 * 24 * 5)
+    );
+    discordId = Number(discordRes.lastInsertRowid);
+
+    const slackRes = insertWebhook.run(
+      "Slack #homelab-siem",
+      "slack",
+      "https://hooks.slack.com/services/T00000000/B00000000/sample-token",
+      0,
+      "",
+      isoAgo(60 * 24 * 4)
+    );
+    slackId = Number(slackRes.lastInsertRowid);
+  }
+
+  const existingRules = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM detection_rules`).get() as { cnt: number }
+  ).cnt;
+
+  let sshRuleId: number | null = null;
+  let portRuleId: number | null = null;
+  let dockerRuleId: number | null = null;
+  let ufwRuleId: number | null = null;
+
+  if (existingRules === 0) {
+    const insertRule = db.prepare(`
+      INSERT INTO detection_rules
+        (name, description, rule_type, enabled, threshold, window_minutes, severity, webhook_id, cooldown_minutes, last_triggered_at, trigger_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    sshRuleId = Number(
+      insertRule.run(
+        "SSH Brute-Force Burst",
+        "Triggers when a single external IP records more than threshold failed SSH logins within the time window.",
+        "ssh_threshold",
+        1,
+        5,
+        2,
+        "Critical",
+        discordId,
+        10,
+        isoAgo(18),
+        4,
+        isoAgo(60 * 24 * 5)
+      ).lastInsertRowid
+    );
+
+    portRuleId = Number(
+      insertRule.run(
+        "Unexpected Open Port Drift",
+        "Triggers when listening sockets appear outside a host's approved port baseline.",
+        "unexpected_port",
+        1,
+        1,
+        5,
+        "Critical",
+        discordId,
+        15,
+        isoAgo(42),
+        3,
+        isoAgo(60 * 24 * 5)
+      ).lastInsertRowid
+    );
+
+    dockerRuleId = Number(
+      insertRule.run(
+        "Docker Container Restart Loop",
+        "Triggers when a host reports restarting, exited, or dead containers meeting the threshold.",
+        "container_restart_loop",
+        1,
+        2,
+        10,
+        "High",
+        slackId,
+        15,
+        isoAgo(11),
+        2,
+        isoAgo(60 * 24 * 4)
+      ).lastInsertRowid
+    );
+
+    ufwRuleId = Number(
+      insertRule.run(
+        "UFW Perimeter Drop Flood",
+        "Triggers when a single source IP accumulates heavy UFW BLOCK drops in a short window.",
+        "ufw_threshold",
+        1,
+        15,
+        5,
+        "High",
+        null,
+        10,
+        isoAgo(92),
+        2,
+        isoAgo(60 * 24 * 3)
+      ).lastInsertRowid
+    );
+  }
+
+  const existingDeliveries = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM webhook_deliveries`).get() as { cnt: number }
+  ).cnt;
+
+  if (existingDeliveries === 0) {
+    const insertDelivery = db.prepare(`
+      INSERT INTO webhook_deliveries
+        (webhook_id, webhook_name, provider, rule_id, rule_name, event_summary, severity, status, http_status, response_body, payload_json, is_test, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const deliveries = [
+      [
+        discordId,
+        "Discord #sec-alerts",
+        "discord",
+        portRuleId,
+        "Unexpected Open Port Drift",
+        "[docker-srv01] Unexpected open port 2375/tcp (dockerd) on 0.0.0.0",
+        "Critical",
+        "delivered",
+        204,
+        "No Content",
+        JSON.stringify({ embeds: [{ title: "LabWatch Critical Alert", description: "Unexpected open port 2375/tcp (dockerd) on docker-srv01", color: 15680580 }] }),
+        0,
+        isoAgo(42),
+      ],
+      [
+        discordId,
+        "Discord #sec-alerts",
+        "discord",
+        sshRuleId,
+        "SSH Brute-Force Burst",
+        "[pi-edge-gw] 7 failed SSH attempts from 185.220.101.45 in 2m",
+        "Critical",
+        "delivered",
+        204,
+        "No Content",
+        JSON.stringify({ embeds: [{ title: "LabWatch Critical Alert", description: "SSH brute-force burst from 185.220.101.45 targeting pi-edge-gw", color: 15680580 }] }),
+        0,
+        isoAgo(18),
+      ],
+      [
+        slackId,
+        "Slack #homelab-siem",
+        "slack",
+        dockerRuleId,
+        "Docker Container Restart Loop",
+        "[docker-srv01] paperless-worker entered restarting state (exit 1)",
+        "High",
+        "delivered",
+        200,
+        "ok",
+        JSON.stringify({ text: "[High] Docker Container Restart Loop on docker-srv01: paperless-worker restarting" }),
+        0,
+        isoAgo(11),
+      ],
+      [
+        discordId,
+        "Discord #sec-alerts",
+        "discord",
+        ufwRuleId,
+        "UFW Perimeter Drop Flood",
+        "[pi-edge-gw] 19 UFW BLOCK events from 193.142.146.35 in 5m",
+        "High",
+        "failed",
+        429,
+        '{"message":"You are being rate limited.","retry_after":1.42}',
+        JSON.stringify({ embeds: [{ title: "LabWatch High Alert", description: "UFW drop flood from 193.142.146.35", color: 16347926 }] }),
+        0,
+        isoAgo(92),
+      ],
+      [
+        slackId,
+        "Slack #homelab-siem",
+        "slack",
+        null,
+        "Manual Test",
+        "Test alert dispatched from LabWatch Rules console",
+        "Healthy",
+        "delivered",
+        200,
+        "ok",
+        JSON.stringify({ text: "[Test] LabWatch Slack webhook connectivity verified." }),
+        1,
+        isoAgo(180),
+      ],
+      [
+        discordId,
+        "Discord #sec-alerts",
+        "discord",
+        portRuleId,
+        "Unexpected Open Port Drift",
+        "[nas-vault01] Unexpected open port 9099/tcp (python3) on 0.0.0.0",
+        "Critical",
+        "delivered",
+        204,
+        "No Content",
+        JSON.stringify({ embeds: [{ title: "LabWatch Critical Alert", description: "Unexpected port 9099/tcp on nas-vault01", color: 15680580 }] }),
+        0,
+        isoAgo(310),
+      ],
+    ] as const;
+
+    for (const d of deliveries) {
+      insertDelivery.run(...d);
+    }
+  }
+
+  // Retention & API auth default settings
+  const insertSettingIgnore = db.prepare(
+    `INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`
+  );
+  insertSettingIgnore.run("retention_days", "30");
+  insertSettingIgnore.run("retention_auto_enabled", "true");
+  insertSettingIgnore.run("retention_last_run", isoAgo(360));
+  insertSettingIgnore.run("require_api_key", "true");
+
+  // Historical retention run
+  const existingRuns = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM retention_runs`).get() as { cnt: number }
+  ).cnt;
+  if (existingRuns === 0) {
+    db.prepare(`
+      INSERT INTO retention_runs
+        (ran_at, retention_days, deleted_security_events, deleted_ssh_events, deleted_ufw_events, deleted_webhook_deliveries, trigger_source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(isoAgo(360), 30, 142, 864, 1205, 18, "scheduled");
+  }
+
+  // Sample active API key metadata (hash of placeholder seed token — not usable in plaintext)
+  const existingKeys = (
+    db.prepare(`SELECT COUNT(*) AS cnt FROM api_keys`).get() as { cnt: number }
+  ).cnt;
+  if (existingKeys === 0) {
+    const placeholderHash = crypto
+      .createHash("sha256")
+      .update("labwatch-seed-fleet-key-placeholder-not-for-prod")
+      .digest("hex");
+    db.prepare(`
+      INSERT INTO api_keys (name, key_prefix, key_hash, last_used_at, created_at, revoked)
+      VALUES (?, ?, ?, ?, ?, 0)
+    `).run(
+      "Home Lab Fleet Collector",
+      "lw_live_seed",
+      placeholderHash,
+      isoAgo(14),
+      isoAgo(60 * 24 * 12)
+    );
+  }
+}
+

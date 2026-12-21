@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -25,6 +26,7 @@ import { formatRelativeTime, formatTimestamp } from "@/lib/format";
 import { useSimulator } from "./SimulatorContext";
 import { CategoryBadge, SeverityBadge } from "./Badges";
 import { ThreatActivityChart } from "./ThreatActivityChart";
+import { ExportMenu } from "./ExportMenu";
 
 interface OverviewResponse {
   kpis: {
@@ -62,15 +64,27 @@ const STATUSES: Array<"All" | EventStatus> = [
 
 export function OverviewClient() {
   const { tickCount } = useSimulator();
+  const searchParams = useSearchParams();
+  const paramHost = searchParams.get("host");
+  const paramSearch = searchParams.get("search");
+  const queryKey = `${paramHost ?? ""}|${paramSearch ?? ""}`;
+
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<"All" | EventCategory>("All");
   const [severity, setSeverity] = useState<"All" | Severity>("All");
   const [statusFilter, setStatusFilter] = useState<"All" | EventStatus>("All");
-  const [hostFilter, setHostFilter] = useState("All");
-  const [search, setSearch] = useState("");
+  const [hostFilter, setHostFilter] = useState(paramHost || "All");
+  const [search, setSearch] = useState(paramSearch || "");
+  const [appliedKey, setAppliedKey] = useState(queryKey);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
+
+  if (appliedKey !== queryKey) {
+    setAppliedKey(queryKey);
+    if (paramHost) setHostFilter(paramHost);
+    if (paramSearch !== null) setSearch(paramSearch);
+  }
 
   const fetchData = useCallback(async () => {
     const params = new URLSearchParams();
@@ -294,9 +308,27 @@ export function OverviewClient() {
                 Click any row to inspect raw details, or triage status inline.
               </p>
             </div>
-            <span className="font-mono text-xs tabular-nums text-zinc-500">
-              {data ? `${data.events.length} events shown` : "Loading..."}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
+                {data ? `${data.events.length} events shown` : "Loading..."}
+              </span>
+              <ExportMenu
+                idPrefix="export-overview"
+                filename="labwatch-security-events"
+                rows={data?.events ?? []}
+                columns={[
+                  { key: "timestamp", label: "Timestamp" },
+                  { key: "hostname", label: "Host" },
+                  { key: "source_ip", label: "Source IP" },
+                  { key: "category", label: "Category" },
+                  { key: "event_type", label: "Event Type" },
+                  { key: "summary", label: "Summary" },
+                  { key: "severity", label: "Severity" },
+                  { key: "status", label: "Status" },
+                  { key: "details", label: "Details" },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">

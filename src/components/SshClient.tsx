@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
   KeyRound,
@@ -11,9 +12,11 @@ import {
 } from "lucide-react";
 import type { SshEventRecord } from "@/lib/types";
 import { formatRelativeTime, formatTimestamp } from "@/lib/format";
+import { buildFail2BanCommand, buildUfwDenyCommand } from "@/lib/network";
 import { useSimulator } from "./SimulatorContext";
 import { SeverityBadge } from "./Badges";
 import { CopyCommandButton } from "./CopyCommandButton";
+import { ExportMenu } from "./ExportMenu";
 
 interface SshResponse {
   summary: {
@@ -56,12 +59,24 @@ const EVENT_LABELS: Record<SshEventRecord["event_type"], string> = {
 
 export function SshClient() {
   const { tickCount } = useSimulator();
+  const searchParams = useSearchParams();
+  const paramHost = searchParams.get("host");
+  const paramSearch = searchParams.get("search");
+  const queryKey = `${paramHost ?? ""}|${paramSearch ?? ""}`;
+
   const [data, setData] = useState<SshResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [typeTab, setTypeTab] = useState<string>("All");
-  const [hostFilter, setHostFilter] = useState("All");
-  const [search, setSearch] = useState("");
+  const [hostFilter, setHostFilter] = useState(paramHost || "All");
+  const [search, setSearch] = useState(paramSearch || "");
+  const [appliedKey, setAppliedKey] = useState(queryKey);
   const [previewIp, setPreviewIp] = useState<string | null>(null);
+
+  if (appliedKey !== queryKey) {
+    setAppliedKey(queryKey);
+    if (paramHost) setHostFilter(paramHost);
+    if (paramSearch !== null) setSearch(paramSearch);
+  }
 
   const fetchData = useCallback(async () => {
     const params = new URLSearchParams();
@@ -197,8 +212,8 @@ export function SshClient() {
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
                 {data?.topAttackers.map((att) => {
-                  const ufwCmd = `sudo ufw deny from ${att.source_ip} to any`;
-                  const f2bCmd = `sudo fail2ban-client set sshd banip ${att.source_ip}`;
+                  const ufwCmd = buildUfwDenyCommand(att.source_ip);
+                  const f2bCmd = buildFail2BanCommand(att.source_ip);
                   const showingCmd = previewIp === att.source_ip;
                   return (
                     <React.Fragment key={att.source_ip}>
@@ -236,41 +251,51 @@ export function SshClient() {
                         </td>
                         <td className="px-5 py-3">
                           <div className="flex items-center justify-end gap-1.5">
-                            <CopyCommandButton
-                              id={`copy-ufw-${att.source_ip.replace(/\./g, "-")}`}
-                              command={ufwCmd}
-                              label="UFW Deny"
-                              variant="danger"
-                            />
-                            <CopyCommandButton
-                              id={`copy-f2b-${att.source_ip.replace(/\./g, "-")}`}
-                              command={f2bCmd}
-                              label="Fail2Ban"
-                              variant="subtle"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewIp(showingCmd ? null : att.source_ip)
-                              }
-                              className="rounded-md px-2 py-1 text-[11px] text-zinc-400 ring-1 ring-inset ring-zinc-800 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
-                            >
-                              {showingCmd ? "Hide" : "CLI"}
-                            </button>
+                            {ufwCmd && (
+                              <CopyCommandButton
+                                id={`copy-ufw-${att.source_ip.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
+                                command={ufwCmd}
+                                label="UFW Deny"
+                                variant="danger"
+                              />
+                            )}
+                            {f2bCmd && (
+                              <CopyCommandButton
+                                id={`copy-f2b-${att.source_ip.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
+                                command={f2bCmd}
+                                label="Fail2Ban"
+                                variant="subtle"
+                              />
+                            )}
+                            {(ufwCmd || f2bCmd) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewIp(showingCmd ? null : att.source_ip)
+                                }
+                                className="rounded-md px-2 py-1 text-[11px] text-zinc-400 ring-1 ring-inset ring-zinc-800 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+                              >
+                                {showingCmd ? "Hide" : "CLI"}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
-                      {showingCmd && (
+                      {showingCmd && (ufwCmd || f2bCmd) && (
                         <tr className="bg-zinc-950/80">
                           <td colSpan={5} className="px-5 py-3 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-300">
-                              <span className="truncate">{ufwCmd}</span>
-                              <span className="text-[10px] text-zinc-500">UFW</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-300">
-                              <span className="truncate">{f2bCmd}</span>
-                              <span className="text-[10px] text-zinc-500">Fail2Ban</span>
-                            </div>
+                            {ufwCmd && (
+                              <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-300">
+                                <span className="truncate">{ufwCmd}</span>
+                                <span className="text-[10px] text-zinc-500">UFW</span>
+                              </div>
+                            )}
+                            {f2bCmd && (
+                              <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-300">
+                                <span className="truncate">{f2bCmd}</span>
+                                <span className="text-[10px] text-zinc-500">Fail2Ban</span>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       )}
@@ -336,9 +361,28 @@ export function SshClient() {
             <h2 className="text-sm font-semibold text-zinc-100">
               Auth.log Event Stream
             </h2>
-            <span className="font-mono text-xs tabular-nums text-zinc-500">
-              {data ? `${data.events.length} entries` : "Loading..."}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
+                {data ? `${data.events.length} entries` : "Loading..."}
+              </span>
+              <ExportMenu
+                idPrefix="export-ssh"
+                filename="labwatch-ssh-events"
+                rows={data?.events ?? []}
+                columns={[
+                  { key: "timestamp", label: "Timestamp" },
+                  { key: "hostname", label: "Host" },
+                  { key: "event_type", label: "Event Type" },
+                  { key: "username", label: "Username" },
+                  { key: "source_ip", label: "Source IP" },
+                  { key: "port", label: "Port" },
+                  { key: "auth_method", label: "Auth Method" },
+                  { key: "command", label: "Command" },
+                  { key: "severity", label: "Severity" },
+                  { key: "raw_log", label: "Raw Log" },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -433,15 +477,20 @@ export function SshClient() {
                       <SeverityBadge severity={ev.severity} />
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      {isOffending ? (
-                        <CopyCommandButton
-                          command={`sudo ufw deny from ${ev.source_ip} to any`}
-                          label="Block IP"
-                          variant="subtle"
-                        />
-                      ) : (
-                        <span className="text-zinc-600">—</span>
-                      )}
+                      {(() => {
+                        const rowUfwCmd = isOffending
+                          ? buildUfwDenyCommand(ev.source_ip)
+                          : null;
+                        return rowUfwCmd ? (
+                          <CopyCommandButton
+                            command={rowUfwCmd}
+                            label="Block IP"
+                            variant="subtle"
+                          />
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        );
+                      })()}
                     </td>
                   </tr>
                 );

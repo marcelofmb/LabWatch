@@ -15,18 +15,31 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import ipaddress
 import json
 import os
 import re
 import signal
 import socket
+import ssl
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+MAX_LOG_LINE_LEN = 4096
+MAX_LINES_PER_FILE = 5000
+MAX_CMD_OUTPUT_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_RAW_LOG_STORED = 2048
+
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+SAFE_CONTAINER_ID_RE = re.compile(r"^[a-fA-F0-9]{12,64}$")
+SAFE_PROTO_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
 
 # Syslog and ISO-8601 timestamp prefixes
 SYSLOG_TS_RE = re.compile(
@@ -36,27 +49,26 @@ ISO_TS_RE = re.compile(
     r"^(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+"
 )
 
-# SSH / auth.log patterns
+# SSH / auth.log patterns (bounded quantifiers, evaluated only on bounded/pre-filtered lines)
 FAILED_PW_RE = re.compile(
-    r"Failed (?P<method>password|keyboard-interactive/pam) for (?P<invalid>invalid user )?(?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)"
+    r"Failed (?P<method>password|keyboard-interactive/pam) for (?P<invalid>invalid user )?(?P<user>\S{1,128}) from (?P<ip>\S{1,128}) port (?P<port>\d{1,5})"
 )
 INVALID_USER_RE = re.compile(
-    r"Invalid user (?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)"
+    r"Invalid user (?P<user>\S{0,128}) from (?P<ip>\S{1,128}) port (?P<port>\d{1,5})"
 )
 ACCEPTED_RE = re.compile(
-    r"Accepted (?P<method>\S+) for (?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)"
+    r"Accepted (?P<method>\S{1,64}) for (?P<user>\S{1,128}) from (?P<ip>\S{1,128}) port (?P<port>\d{1,5})"
 )
-SUDO_RE = re.compile(
-    r"sudo(?:\[\d+\])?:\s+(?P<user>[^:\s]+)\s*:.*COMMAND=(?P<cmd>.+)$"
-)
+# Linear-time sudo prefix matcher (COMMAND= extracted via str.find after prefix match)
+SUDO_PREFIX_RE = re.compile(r"sudo(?:\[\d+\])?:\s+(?P<user>[^:\s]{1,64})\s*:")
 
 # UFW patterns
 UFW_ACTION_RE = re.compile(r"\[UFW\s+(?P<action>BLOCK|ALLOW|LIMIT|AUDIT)\]")
-UFW_KV_RE = re.compile(r"(?P<key>IN|OUT|SRC|DST|SPT|DPT|PROTO)=(?P<val>\S*)")
+UFW_KV_RE = re.compile(r"(?P<key>IN|OUT|SRC|DST|SPT|DPT|PROTO)=(?P<val>\S{0,128})")
 
 # ss -tulnp process extraction
-SS_PROC_RE = re.compile(r'\("(?P<name>[^"]+)",pid=(?P<pid>\d+)')
-DOCKER_MEM_RE = re.compile(r"(?P<val>[0-9.]+)\s*(?P<unit>[KMGTP]?i?B)", re.IGNORECASE)
+SS_PROC_RE = re.compile(r'\("(?P<name>[^"]{1,64})",pid=(?P<pid>\d{1,10})')
+DOCKER_MEM_RE = re.compile(r"(?P<val>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>[KMGTP]?i?B)", re.IGNORECASE)
 
 MONTHS = {
     "Jan": 1,
@@ -80,6 +92,52 @@ def _handle_signal(signum: int, _frame: Any) -> None:
     global _STOP_REQUESTED
     _STOP_REQUESTED = True
     print(f"[labwatch-agent] Received signal {signum}, shutting down...", flush=True)
+
+
+def sanitize_text(value: str, max_len: int = MAX_LOG_LINE_LEN) -> str:
+    """Strip NUL and control characters and cap string length."""
+    cleaned = _CTRL_CHARS_RE.sub("", value)
+    if len(cleaned) > max_len:
+        return cleaned[:max_len]
+    return cleaned
+
+
+def is_valid_ip(value: str) -> bool:
+    """Validate IPv4/IPv6 literal (stripping optional bracket/zone suffix)."""
+    candidate = value.strip()
+    if not candidate or len(candidate) > 64:
+        return False
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        ipaddress.ip_address(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_port(raw: Any, *, allow_zero: bool = False) -> int | None:
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        return None
+    min_port = 0 if allow_zero else 1
+    if port < min_port or port > 65535:
+        return None
+    return port
+
+
+def validate_collector_url(raw_url: str) -> str:
+    """Ensure LABWATCH_URL / --url uses strictly http:// or https:// with a valid host."""
+    cleaned = sanitize_text(raw_url.strip(), 1024)
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Collector URL must be a valid http:// or https:// URL")
+    if parsed.username or parsed.password:
+        raise ValueError("Collector URL must not embed username/password credentials")
+    return cleaned.rstrip("/")
 
 
 def parse_log_timestamp(line: str, year: int | None = None) -> str:
@@ -115,81 +173,101 @@ def parse_log_timestamp(line: str, year: int | None = None) -> str:
 
 def parse_auth_log_line(line: str, year: int | None = None) -> dict[str, Any] | None:
     """Parse a single /var/log/auth.log line into a structured SSH/sudo event."""
-    text = line.strip()
+    text = sanitize_text(line.strip(), MAX_LOG_LINE_LEN)
     if not text:
         return None
 
     timestamp = parse_log_timestamp(text, year=year)
+    raw_stored = text[:MAX_RAW_LOG_STORED]
 
-    failed = FAILED_PW_RE.search(text)
-    if failed:
-        user = failed.group("user")
-        is_invalid = bool(failed.group("invalid"))
-        return {
-            "timestamp": timestamp,
-            "event_type": "invalid_user" if is_invalid else "failed_password",
-            "username": user,
-            "source_ip": failed.group("ip"),
-            "port": int(failed.group("port")),
-            "auth_method": failed.group("method"),
-            "command": "",
-            "raw_log": text,
-            "severity": "High" if user in ("root", "admin", "ubuntu") else "Medium",
-        }
+    if "Failed " in text:
+        failed = FAILED_PW_RE.search(text)
+        if failed:
+            src_ip = failed.group("ip")
+            port = _safe_port(failed.group("port"), allow_zero=False)
+            if not is_valid_ip(src_ip) or port is None:
+                return None
+            user = sanitize_text(failed.group("user"), 64)
+            is_invalid = bool(failed.group("invalid"))
+            return {
+                "timestamp": timestamp,
+                "event_type": "invalid_user" if is_invalid else "failed_password",
+                "username": user,
+                "source_ip": src_ip,
+                "port": port,
+                "auth_method": sanitize_text(failed.group("method"), 64),
+                "command": "",
+                "raw_log": raw_stored,
+                "severity": "High" if user in ("root", "admin", "ubuntu") else "Medium",
+            }
 
-    invalid = INVALID_USER_RE.search(text)
-    if invalid:
-        user = invalid.group("user") or "unknown"
-        return {
-            "timestamp": timestamp,
-            "event_type": "invalid_user",
-            "username": user,
-            "source_ip": invalid.group("ip"),
-            "port": int(invalid.group("port")),
-            "auth_method": "unknown",
-            "command": "",
-            "raw_log": text,
-            "severity": "High" if user in ("root", "admin") else "Medium",
-        }
+    if "Invalid user " in text:
+        invalid = INVALID_USER_RE.search(text)
+        if invalid:
+            src_ip = invalid.group("ip")
+            port = _safe_port(invalid.group("port"), allow_zero=False)
+            if not is_valid_ip(src_ip) or port is None:
+                return None
+            user = sanitize_text(invalid.group("user") or "unknown", 64)
+            return {
+                "timestamp": timestamp,
+                "event_type": "invalid_user",
+                "username": user,
+                "source_ip": src_ip,
+                "port": port,
+                "auth_method": "unknown",
+                "command": "",
+                "raw_log": raw_stored,
+                "severity": "High" if user in ("root", "admin") else "Medium",
+            }
 
-    accepted = ACCEPTED_RE.search(text)
-    if accepted:
-        method = accepted.group("method").lower()
-        event_type = "accepted_publickey" if "publickey" in method else "accepted_password"
-        return {
-            "timestamp": timestamp,
-            "event_type": event_type,
-            "username": accepted.group("user"),
-            "source_ip": accepted.group("ip"),
-            "port": int(accepted.group("port")),
-            "auth_method": method,
-            "command": "",
-            "raw_log": text,
-            "severity": "Healthy" if event_type == "accepted_publickey" else "Low",
-        }
+    if "Accepted " in text:
+        accepted = ACCEPTED_RE.search(text)
+        if accepted:
+            src_ip = accepted.group("ip")
+            port = _safe_port(accepted.group("port"), allow_zero=False)
+            if not is_valid_ip(src_ip) or port is None:
+                return None
+            method = sanitize_text(accepted.group("method").lower(), 64)
+            event_type = "accepted_publickey" if "publickey" in method else "accepted_password"
+            return {
+                "timestamp": timestamp,
+                "event_type": event_type,
+                "username": sanitize_text(accepted.group("user"), 64),
+                "source_ip": src_ip,
+                "port": port,
+                "auth_method": method,
+                "command": "",
+                "raw_log": raw_stored,
+                "severity": "Healthy" if event_type == "accepted_publickey" else "Low",
+            }
 
-    sudo = SUDO_RE.search(text)
-    if sudo:
-        cmd = sudo.group("cmd").strip()
-        return {
-            "timestamp": timestamp,
-            "event_type": "sudo_escalation",
-            "username": sudo.group("user"),
-            "source_ip": "local",
-            "port": 0,
-            "auth_method": "sudo",
-            "command": cmd,
-            "raw_log": text,
-            "severity": "Medium",
-        }
+    if "sudo" in text and "COMMAND=" in text:
+        sudo_prefix = SUDO_PREFIX_RE.search(text)
+        if sudo_prefix:
+            cmd_idx = text.find("COMMAND=", sudo_prefix.end())
+            if cmd_idx != -1:
+                cmd = sanitize_text(text[cmd_idx + len("COMMAND=") :].strip(), 1024)
+                if cmd:
+                    return {
+                        "timestamp": timestamp,
+                        "event_type": "sudo_escalation",
+                        "username": sanitize_text(sudo_prefix.group("user"), 64),
+                        "source_ip": "local",
+                        "port": 0,
+                        "auth_method": "sudo",
+                        "command": cmd,
+                        "raw_log": raw_stored,
+                        "severity": "Medium",
+                    }
 
     return None
 
 
 def parse_ufw_log_line(line: str, year: int | None = None) -> dict[str, Any] | None:
     """Parse a single /var/log/ufw.log line into a structured UFW event."""
-    text = line.strip()
-    if not text:
+    text = sanitize_text(line.strip(), MAX_LOG_LINE_LEN)
+    if not text or "[UFW " not in text:
         return None
 
     action_match = UFW_ACTION_RE.search(text)
@@ -204,32 +282,35 @@ def parse_ufw_log_line(line: str, year: int | None = None) -> dict[str, Any] | N
         fields[match.group("key")] = match.group("val")
 
     src_ip = fields.get("SRC", "")
-    if not src_ip:
+    if not is_valid_ip(src_ip):
         return None
 
-    def _safe_int(val: str) -> int:
-        try:
-            return int(val)
-        except (TypeError, ValueError):
-            return 0
+    raw_dst = fields.get("DST", "")
+    dst_ip = raw_dst if (raw_dst and is_valid_ip(raw_dst)) else ""
+
+    raw_proto = (fields.get("PROTO", "TCP") or "TCP").upper()
+    proto = raw_proto if SAFE_PROTO_RE.match(raw_proto) else "OTHER"
+
+    src_port = _safe_port(fields.get("SPT", "0"), allow_zero=True)
+    dst_port = _safe_port(fields.get("DPT", "0"), allow_zero=True)
 
     return {
         "timestamp": parse_log_timestamp(text, year=year),
         "action": action,
-        "interface_in": fields.get("IN", ""),
-        "interface_out": fields.get("OUT", ""),
+        "interface_in": sanitize_text(fields.get("IN", ""), 32),
+        "interface_out": sanitize_text(fields.get("OUT", ""), 32),
         "source_ip": src_ip,
-        "dest_ip": fields.get("DST", ""),
-        "source_port": _safe_int(fields.get("SPT", "0")),
-        "dest_port": _safe_int(fields.get("DPT", "0")),
-        "protocol": (fields.get("PROTO", "TCP") or "TCP").upper(),
-        "raw_log": text,
+        "dest_ip": dst_ip,
+        "source_port": src_port if src_port is not None else 0,
+        "dest_port": dst_port if dst_port is not None else 0,
+        "protocol": proto,
+        "raw_log": text[:MAX_RAW_LOG_STORED],
     }
 
 
 def _split_addr_port(local_addr: str) -> tuple[str, int] | None:
     """Split ss Local Address:Port into (bind_address, port)."""
-    addr = local_addr.strip()
+    addr = sanitize_text(local_addr.strip(), 128)
     if not addr:
         return None
 
@@ -252,11 +333,16 @@ def _split_addr_port(local_addr: str) -> tuple[str, int] | None:
 
     # Strip interface scope suffix on link-local/loopback addresses (e.g. 127.0.0.53%lo)
     if "%" in host:
-        host = host.split("%", 1)[0]
+        trimmed = host.split("%", 1)[0]
+        if host.startswith("[") and not trimmed.endswith("]"):
+            trimmed += "]"
+        host = trimmed
 
-    try:
-        port = int(port_str)
-    except ValueError:
+    if not is_valid_ip(host):
+        return None
+
+    port = _safe_port(port_str, allow_zero=False)
+    if port is None:
         return None
 
     return host or "0.0.0.0", port
@@ -268,7 +354,7 @@ def parse_ss_output(text: str) -> list[dict[str, Any]]:
     seen: set[tuple[str, str, int]] = set()
 
     for raw_line in text.splitlines():
-        line = raw_line.strip()
+        line = sanitize_text(raw_line.strip(), MAX_LOG_LINE_LEN)
         if not line or line.startswith("Netid"):
             continue
 
@@ -302,9 +388,9 @@ def parse_ss_output(text: str) -> list[dict[str, Any]]:
         pid = 0
         proc_match = SS_PROC_RE.search(line)
         if proc_match:
-            process_name = proc_match.group("name")
+            process_name = sanitize_text(proc_match.group("name"), 64) or "unknown"
             try:
-                pid = int(proc_match.group("pid"))
+                pid = max(0, int(proc_match.group("pid")))
             except ValueError:
                 pid = 0
 
@@ -322,16 +408,31 @@ def parse_ss_output(text: str) -> list[dict[str, Any]]:
 
 
 def _run_cmd(args: list[str], timeout: int = 10) -> str | None:
+    if not args or not all(isinstance(arg, str) and arg and "\x00" not in arg for arg in args):
+        return None
+    safe_env = {
+        "PATH": os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        "LC_ALL": "C",
+    }
+    if "DOCKER_HOST" in os.environ:
+        safe_env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
+
     try:
         proc = subprocess.run(
             args,
+            shell=False,
+            env=safe_env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
         if proc.returncode != 0:
             return None
+        if len(proc.stdout.encode("utf-8", errors="replace")) > MAX_CMD_OUTPUT_BYTES:
+            return proc.stdout[:MAX_CMD_OUTPUT_BYTES]
         return proc.stdout
     except (FileNotFoundError, PermissionError, subprocess.SubprocessError):
         return None
@@ -416,7 +517,7 @@ def collect_docker_containers() -> tuple[list[dict[str, Any]], bool]:
         return [], False
 
     ps_rows: list[dict[str, Any]] = []
-    for line in ps_out.splitlines():
+    for line in ps_out.splitlines()[:500]:
         line = line.strip()
         if not line:
             continue
@@ -428,14 +529,18 @@ def collect_docker_containers() -> tuple[list[dict[str, Any]], bool]:
     if not ps_rows:
         return [], True
 
-    ids = [row.get("ID", "") for row in ps_rows if row.get("ID")]
+    ids = [
+        str(row.get("ID", "")).strip()
+        for row in ps_rows
+        if SAFE_CONTAINER_ID_RE.match(str(row.get("ID", "")).strip())
+    ]
     inspect_by_id: dict[str, dict[str, Any]] = {}
     if ids:
-        insp_out = _run_cmd(["docker", "inspect", *ids], timeout=15)
+        insp_out = _run_cmd(["docker", "inspect", "--", *ids], timeout=15)
         if insp_out:
             try:
                 for item in json.loads(insp_out):
-                    cid = item.get("Id", "")
+                    cid = str(item.get("Id", "")).strip()
                     if cid:
                         inspect_by_id[cid] = item
             except json.JSONDecodeError:
@@ -444,13 +549,13 @@ def collect_docker_containers() -> tuple[list[dict[str, Any]], bool]:
     stats_by_id: dict[str, dict[str, Any]] = {}
     stats_out = _run_cmd(["docker", "stats", "--no-stream", "--format", "{{json .}}"], timeout=15)
     if stats_out:
-        for line in stats_out.splitlines():
+        for line in stats_out.splitlines()[:500]:
             line = line.strip()
             if not line:
                 continue
             try:
                 row = json.loads(line)
-                cid = row.get("ID", "")
+                cid = str(row.get("ID", "")).strip()
                 if cid:
                     stats_by_id[cid] = row
             except json.JSONDecodeError:
@@ -458,23 +563,33 @@ def collect_docker_containers() -> tuple[list[dict[str, Any]], bool]:
 
     containers: list[dict[str, Any]] = []
     for ps in ps_rows:
-        full_id = ps.get("ID", "")
+        full_id = str(ps.get("ID", "")).strip()
+        if not SAFE_CONTAINER_ID_RE.match(full_id):
+            continue
         short_id = full_id[:12]
         insp = inspect_by_id.get(full_id, {})
         state_obj = insp.get("State", {}) if isinstance(insp, dict) else {}
         host_cfg = insp.get("HostConfig", {}) if isinstance(insp, dict) else {}
         net_settings = insp.get("NetworkSettings", {}) if isinstance(insp, dict) else {}
 
-        raw_status = (state_obj.get("Status") or ps.get("State") or "unknown").lower()
+        raw_status = sanitize_text(
+            str(state_obj.get("Status") or ps.get("State") or "unknown").lower(), 32
+        )
         privileged = bool(host_cfg.get("Privileged", False))
         ports = _format_docker_ports(net_settings.get("Ports"))
         if not ports and ps.get("Ports"):
-            ports = [p.strip() for p in str(ps["Ports"]).split(",") if p.strip()]
+            ports = [
+                sanitize_text(p.strip(), 128)
+                for p in str(ps["Ports"]).split(",")
+                if p.strip()
+            ][:64]
+        else:
+            ports = [sanitize_text(p, 128) for p in ports[:64]]
 
         stats = stats_by_id.get(short_id) or stats_by_id.get(full_id) or {}
         cpu_str = str(stats.get("CPUPerc", "0")).replace("%", "").strip()
         try:
-            cpu_percent = round(float(cpu_str), 2)
+            cpu_percent = max(0.0, round(float(cpu_str), 2))
         except ValueError:
             cpu_percent = 0.0
 
@@ -483,19 +598,23 @@ def collect_docker_containers() -> tuple[list[dict[str, Any]], bool]:
         mem_raw = str(stats.get("MemUsage", ""))
         if "/" in mem_raw:
             used_part, limit_part = mem_raw.split("/", 1)
-            mem_usage_mb = _parse_mem_to_mb(used_part)
-            mem_limit_mb = _parse_mem_to_mb(limit_part)
+            mem_usage_mb = max(0.0, _parse_mem_to_mb(used_part))
+            mem_limit_mb = max(0.0, _parse_mem_to_mb(limit_part))
 
         uptime_sec = _parse_iso_uptime_seconds(state_obj.get("StartedAt")) if raw_status == "running" else 0
-        name = (insp.get("Name") or ps.get("Names") or short_id).lstrip("/")
+        raw_name = str(insp.get("Name") or ps.get("Names") or short_id).lstrip("/")
+        name = sanitize_text(raw_name, 128) or short_id
+        image = sanitize_text(
+            str(ps.get("Image") or insp.get("Config", {}).get("Image", "unknown")), 256
+        )
 
         containers.append(
             {
                 "container_id": short_id,
                 "name": name,
-                "image": ps.get("Image") or insp.get("Config", {}).get("Image", "unknown"),
-                "status": raw_status,
-                "state_detail": ps.get("Status") or raw_status,
+                "image": image or "unknown",
+                "status": raw_status or "unknown",
+                "state_detail": sanitize_text(str(ps.get("Status") or raw_status), 128),
                 "uptime_seconds": uptime_sec,
                 "cpu_percent": cpu_percent,
                 "mem_usage_mb": mem_usage_mb,
@@ -520,13 +639,34 @@ def load_state(path: Path) -> dict[str, Any]:
 def save_state(path: Path, state: dict[str, Any]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+        payload = json.dumps(state, indent=2)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload.encode("utf-8"))
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
     except OSError as exc:
         print(f"[labwatch-agent] Warning: unable to persist state file {path}: {exc}", file=sys.stderr)
 
 
-def read_new_lines(log_path: str, state: dict[str, Any], max_initial_bytes: int = 65536) -> list[str]:
-    """Safely read appended lines from a log file while handling rotation and truncation."""
+def read_new_lines(
+    log_path: str,
+    state: dict[str, Any],
+    max_initial_bytes: int = 65536,
+    max_lines: int = MAX_LINES_PER_FILE,
+) -> list[str]:
+    """Safely read bounded appended lines from a regular log file across rotation/truncation."""
     if not log_path:
         return []
     try:
@@ -534,11 +674,14 @@ def read_new_lines(log_path: str, state: dict[str, Any], max_initial_bytes: int 
     except OSError:
         return []
 
+    if not stat.S_ISREG(st.st_mode):
+        return []
+
     entry = state.get(log_path)
     offset = 0
     if isinstance(entry, dict) and entry.get("inode") == st.st_ino:
         saved_offset = int(entry.get("offset", 0))
-        offset = saved_offset if saved_offset <= st.st_size else 0
+        offset = saved_offset if 0 <= saved_offset <= st.st_size else 0
     else:
         # On first sight or rotation, tail only the recent window if file is large
         offset = max(0, st.st_size - max_initial_bytes)
@@ -550,8 +693,22 @@ def read_new_lines(log_path: str, state: dict[str, Any], max_initial_bytes: int 
                 handle.seek(offset)
                 # Discard partial line when starting mid-file on first sight
                 if not isinstance(entry, dict) or entry.get("inode") != st.st_ino:
-                    handle.readline()
-            lines = handle.readlines()
+                    while True:
+                        discard = handle.readline(MAX_LOG_LINE_LEN)
+                        if not discard or discard.endswith("\n"):
+                            break
+
+            while len(lines) < max_lines:
+                raw_line = handle.readline(MAX_LOG_LINE_LEN + 1)
+                if not raw_line:
+                    break
+                if len(raw_line) > MAX_LOG_LINE_LEN and not raw_line.endswith("\n"):
+                    while True:
+                        extra = handle.readline(MAX_LOG_LINE_LEN)
+                        if not extra or extra.endswith("\n"):
+                            break
+                lines.append(sanitize_text(raw_line, MAX_LOG_LINE_LEN))
+
             new_offset = handle.tell()
     except OSError:
         return []
@@ -564,7 +721,8 @@ def detect_host_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("192.0.2.1", 80))
-            return sock.getsockname()[0]
+            ip = sock.getsockname()[0]
+            return ip if is_valid_ip(ip) else "127.0.0.1"
     except OSError:
         return "127.0.0.1"
 
@@ -575,10 +733,10 @@ def detect_os_info() -> str:
         try:
             for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
                 if line.startswith("PRETTY_NAME="):
-                    return line.split("=", 1)[1].strip().strip('"')
+                    return sanitize_text(line.split("=", 1)[1].strip().strip('"'), 128)
         except OSError:
             pass
-    return f"{os.uname().sysname} {os.uname().release}"
+    return sanitize_text(f"{os.uname().sysname} {os.uname().release}", 128)
 
 
 def collect_batch(args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
@@ -597,33 +755,52 @@ def collect_batch(args: argparse.Namespace, state: dict[str, Any]) -> dict[str, 
     docker_containers, docker_ok = collect_docker_containers()
     listening_ports, ports_ok = collect_listening_ports()
 
+    hostname = sanitize_text(str(args.hostname).strip(), 128) or "linux-host"
     payload: dict[str, Any] = {
-        "hostname": args.hostname,
+        "hostname": hostname,
         "ip_address": detect_host_ip(),
         "os_info": detect_os_info(),
         "full_snapshot": bool(docker_ok and ports_ok),
-        "ssh": ssh_events,
-        "ufw": ufw_events,
+        "ssh": ssh_events[:500],
+        "ufw": ufw_events[:500],
     }
     if docker_ok:
-        payload["docker"] = docker_containers
+        payload["docker"] = docker_containers[:200]
     if ports_ok:
-        payload["ports"] = listening_ports
+        payload["ports"] = listening_ports[:500]
     return payload
 
 
-def post_batch(url: str, payload: dict[str, Any], api_key: str = "", timeout: int = 15) -> dict[str, Any]:
-    endpoint = url.rstrip("/") + "/api/ingest"
+def build_tls_context(ca_cert: str = "") -> ssl.SSLContext:
+    """Create a strict TLS SSLContext with certificate and hostname verification."""
+    cafile = ca_cert.strip() or None
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    return ctx
+
+
+def post_batch(
+    url: str,
+    payload: dict[str, Any],
+    api_key: str = "",
+    timeout: int = 15,
+    ca_cert: str = "",
+) -> dict[str, Any]:
+    base_url = validate_collector_url(url)
+    endpoint = base_url + "/api/ingest"
     body = json.dumps(payload).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "labwatch-collector/1.0",
     }
-    if api_key:
-        headers["X-API-Key"] = api_key
+    cleaned_key = sanitize_text(api_key.strip(), 512)
+    if cleaned_key:
+        headers["X-API-Key"] = cleaned_key
 
+    ssl_context = build_tls_context(ca_cert) if base_url.startswith("https://") else None
     req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         try:
             return json.loads(raw)
@@ -641,7 +818,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-key",
         default=os.environ.get("LABWATCH_API_KEY", ""),
-        help="Optional X-API-Key value (env: LABWATCH_API_KEY)",
+        help="Required X-API-Key value (env: LABWATCH_API_KEY)",
+    )
+    parser.add_argument(
+        "--ca-cert",
+        default=os.environ.get("LABWATCH_CA_CERT", ""),
+        help="Optional CA certificate bundle for HTTPS verification (env: LABWATCH_CA_CERT)",
     )
     parser.add_argument(
         "--hostname",
@@ -679,6 +861,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     args = build_arg_parser().parse_args()
+    try:
+        args.url = validate_collector_url(args.url)
+    except ValueError as exc:
+        print(f"[labwatch-agent] Invalid URL: {exc}", file=sys.stderr, flush=True)
+        return 2
+
     state_path = Path(args.state_file)
     state = load_state(state_path)
 
@@ -690,10 +878,15 @@ def main() -> int:
                 return 0
         else:
             try:
-                res = post_batch(args.url, payload, api_key=args.api_key)
+                res = post_batch(
+                    args.url,
+                    payload,
+                    api_key=args.api_key,
+                    ca_cert=args.ca_cert,
+                )
                 save_state(state_path, state)
                 print(
-                    f"[labwatch-agent] Shipped telemetry for {args.hostname}: "
+                    f"[labwatch-agent] Shipped telemetry for {payload['hostname']}: "
                     f"ssh={len(payload.get('ssh', []))} ufw={len(payload.get('ufw', []))} "
                     f"docker={len(payload.get('docker', []))} ports={len(payload.get('ports', []))} "
                     f"resp={res}",

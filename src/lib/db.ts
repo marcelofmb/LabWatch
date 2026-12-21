@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { seedDatabase } from "./seed";
+import { seedDatabase, seedV2Defaults } from "./seed";
 
 declare global {
   var __labwatchDb: Database.Database | undefined;
@@ -108,6 +108,71 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS webhooks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  url TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  secret_header TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS detection_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  rule_type TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  threshold INTEGER NOT NULL DEFAULT 5,
+  window_minutes INTEGER NOT NULL DEFAULT 5,
+  severity TEXT NOT NULL DEFAULT 'High',
+  webhook_id INTEGER,
+  cooldown_minutes INTEGER NOT NULL DEFAULT 10,
+  last_triggered_at TEXT,
+  trigger_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (webhook_id) REFERENCES webhooks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  webhook_id INTEGER,
+  webhook_name TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  rule_id INTEGER,
+  rule_name TEXT NOT NULL DEFAULT '',
+  event_summary TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'Medium',
+  status TEXT NOT NULL,
+  http_status INTEGER,
+  response_body TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  is_test INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  last_used_at TEXT,
+  created_at TEXT NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS retention_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ran_at TEXT NOT NULL,
+  retention_days INTEGER NOT NULL,
+  deleted_security_events INTEGER NOT NULL DEFAULT 0,
+  deleted_ssh_events INTEGER NOT NULL DEFAULT 0,
+  deleted_ufw_events INTEGER NOT NULL DEFAULT 0,
+  deleted_webhook_deliveries INTEGER NOT NULL DEFAULT 0,
+  trigger_source TEXT NOT NULL DEFAULT 'manual'
+);
+
 CREATE INDEX IF NOT EXISTS idx_security_events_ts ON security_events(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_security_events_cat_status ON security_events(category, status);
 CREATE INDEX IF NOT EXISTS idx_ssh_events_ts ON ssh_events(timestamp DESC);
@@ -115,13 +180,34 @@ CREATE INDEX IF NOT EXISTS idx_ssh_events_ip ON ssh_events(source_ip);
 CREATE INDEX IF NOT EXISTS idx_ufw_events_ts ON ufw_events(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_ufw_events_port ON ufw_events(dest_port);
 CREATE INDEX IF NOT EXISTS idx_ufw_events_ip ON ufw_events(source_ip);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_ts ON webhook_deliveries(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 `;
+
+function restrictSqlitePermissions(dbPath: string): void {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const filePath = dbPath + suffix;
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.chmodSync(filePath, 0o600);
+      }
+    } catch {
+      // Ignore chmod failures on filesystems that don't support POSIX modes
+    }
+  }
+}
 
 function initDatabase(): Database.Database {
   const dbPath =
     process.env.LABWATCH_DB_PATH ||
     path.join(process.cwd(), "data", "labwatch.db");
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const dbDir = path.dirname(dbPath);
+  fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dbDir, 0o700);
+  } catch {
+    // Ignore on filesystems without POSIX chmod support
+  }
 
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
@@ -146,6 +232,22 @@ function initDatabase(): Database.Database {
     });
     seedTx();
   }
+
+  const seededV2Row = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'seeded_v2'")
+    .get() as { value: string } | undefined;
+
+  if (!seededV2Row || seededV2Row.value !== "1") {
+    const seedV2Tx = db.transaction(() => {
+      seedV2Defaults(db);
+      db.prepare(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('seeded_v2', '1')"
+      ).run();
+    });
+    seedV2Tx();
+  }
+
+  restrictSqlitePermissions(dbPath);
 
   return db;
 }

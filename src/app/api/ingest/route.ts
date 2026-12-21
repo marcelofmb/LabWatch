@@ -1,66 +1,65 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
+import { requireApiAuth } from "@/lib/auth";
+import {
+  checkRateLimit,
+  getClientIdentifier,
+  INGEST_MAX_BYTES,
+  readJsonWithLimit,
+  safeApiError,
+} from "@/lib/http-security";
 import { ingestPayload } from "@/lib/ingest";
+import { evaluateRules } from "@/lib/rules-engine";
+import { maybeRunScheduledRetention } from "@/lib/retention";
+import { IngestPayloadSchema } from "@/lib/validation";
 import type { IngestPayload } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-function isValidApiKey(provided: string | null, expected: string): boolean {
-  if (!provided) return false;
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 export async function POST(request: Request) {
-  const configuredKey = (process.env.LABWATCH_API_KEY || "").trim();
-  if (configuredKey.length > 0) {
-    const provided = request.headers.get("x-api-key");
-    if (!isValidApiKey(provided, configuredKey)) {
-      return NextResponse.json(
-        { error: "Unauthorized: invalid or missing X-API-Key header" },
-        { status: 401 }
-      );
+  const auth = requireApiAuth(request, {
+    allowCollectorKey: true,
+    allowSessionCookie: true,
+  });
+  if (!auth.ok) return auth.response;
+
+  const clientIp = getClientIdentifier(request);
+  const rl = checkRateLimit("ingest", clientIp, 120, 60_000);
+  if (!rl.allowed) return rl.response;
+
+  const parsedJson = await readJsonWithLimit(request, INGEST_MAX_BYTES);
+  if (!parsedJson.ok) return parsedJson.response;
+
+  const validated = IngestPayloadSchema.safeParse(parsedJson.data);
+  if (!validated.success) {
+    return NextResponse.json(
+      {
+        error: "Validation failed",
+        issues: validated.error.issues.slice(0, 5).map((i) => ({
+          path: i.path.join("."),
+          message: i.message,
+        })),
+      },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const payload = validated.data as IngestPayload;
+    const result = ingestPayload(payload);
+    let rulesTriggered = 0;
+    try {
+      const ruleEval = await evaluateRules(payload.hostname);
+      rulesTriggered = ruleEval.triggered.length;
+    } catch {
+      // Never fail ingestion if rule webhook evaluation encounters an external error
     }
-  }
-
-  let body: IngestPayload;
-  try {
-    body = (await request.json()) as IngestPayload;
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON payload" },
-      { status: 400 }
-    );
-  }
-
-  if (!body || typeof body !== "object" || typeof body.hostname !== "string" || !body.hostname.trim()) {
-    return NextResponse.json(
-      { error: "Missing required field: hostname" },
-      { status: 400 }
-    );
-  }
-
-  const hasAnyBatch =
-    Array.isArray(body.ssh) ||
-    Array.isArray(body.ufw) ||
-    Array.isArray(body.docker) ||
-    Array.isArray(body.ports) ||
-    (body.type && Array.isArray(body.events));
-
-  if (!hasAnyBatch) {
-    return NextResponse.json(
-      { error: "Payload must include at least one of: ssh, ufw, docker, ports, or (type + events)" },
-      { status: 400 }
-    );
-  }
-
-  try {
-    const result = ingestPayload(body);
-    return NextResponse.json(result, { status: 200 });
+    try {
+      maybeRunScheduledRetention();
+    } catch {
+      // Never fail ingestion on scheduled retention maintenance
+    }
+    return NextResponse.json({ ...result, rulesTriggered }, { status: 200 });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to ingest telemetry";
-    return NextResponse.json({ error: message }, { status: 400 });
+    return safeApiError(err, 500, "Failed to process telemetry payload");
   }
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Check,
@@ -20,6 +21,7 @@ import { isExposedAllInterfaces } from "@/lib/services";
 import { formatRelativeTime, formatUptime } from "@/lib/format";
 import { useSimulator } from "./SimulatorContext";
 import { ContainerStatusBadge } from "./Badges";
+import { ExportMenu } from "./ExportMenu";
 
 interface InfrastructureResponse {
   summary: {
@@ -37,14 +39,24 @@ interface InfrastructureResponse {
 
 export function InfrastructureClient() {
   const { tickCount, triggerRefresh } = useSimulator();
+  const searchParams = useSearchParams();
+  const paramHost = searchParams.get("host");
+  const queryKey = paramHost ?? "";
+
   const [data, setData] = useState<InfrastructureResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [hostFilter, setHostFilter] = useState("All");
+  const [hostFilter, setHostFilter] = useState(paramHost || "All");
+  const [appliedKey, setAppliedKey] = useState(queryKey);
   const [containerFilter, setContainerFilter] = useState<
     "all" | "unhealthy" | "privileged" | "exposed"
   >("all");
   const [portFilter, setPortFilter] = useState<"all" | "unexpected" | "expected">("all");
   const [busyPortKey, setBusyPortKey] = useState<string | null>(null);
+
+  if (appliedKey !== queryKey) {
+    setAppliedKey(queryKey);
+    if (paramHost) setHostFilter(paramHost);
+  }
 
   const fetchData = useCallback(async () => {
     const params = new URLSearchParams();
@@ -265,29 +277,50 @@ export function InfrastructureClient() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-900/90 p-0.5 ring-1 ring-inset ring-zinc-800">
-            {(
-              [
-                ["all", "All"],
-                ["unhealthy", "Unhealthy"],
-                ["privileged", "Privileged"],
-                ["exposed", "0.0.0.0 Exposed"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                id={`docker-filter-${key}`}
-                type="button"
-                onClick={() => setContainerFilter(key)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  containerFilter === key
-                    ? "bg-zinc-700 text-white"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-900/90 p-0.5 ring-1 ring-inset ring-zinc-800">
+              {(
+                [
+                  ["all", "All"],
+                  ["unhealthy", "Unhealthy"],
+                  ["privileged", "Privileged"],
+                  ["exposed", "0.0.0.0 Exposed"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  id={`docker-filter-${key}`}
+                  type="button"
+                  onClick={() => setContainerFilter(key)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    containerFilter === key
+                      ? "bg-zinc-700 text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <ExportMenu
+              idPrefix="export-docker"
+              filename="labwatch-docker-containers"
+              rows={filteredContainers}
+              columns={[
+                { key: "hostname", label: "Host" },
+                { key: "container_id", label: "Container ID" },
+                { key: "name", label: "Name" },
+                { key: "image", label: "Image" },
+                { key: "status", label: "Status" },
+                { key: "state_detail", label: "State Detail" },
+                { key: "cpu_percent", label: "CPU %" },
+                { key: "mem_usage_mb", label: "RAM MB" },
+                { key: "mem_limit_mb", label: "RAM Limit MB" },
+                { key: "ports", label: "Ports" },
+                { key: "privileged", label: "Privileged" },
+                { key: "exposed_all_interfaces", label: "0.0.0.0 Exposed" },
+              ]}
+            />
           </div>
         </div>
 
@@ -428,28 +461,46 @@ export function InfrastructureClient() {
             </p>
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-900/90 p-0.5 ring-1 ring-inset ring-zinc-800">
-            {(
-              [
-                ["all", "All Ports"],
-                ["unexpected", "Unexpected"],
-                ["expected", "Expected"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                id={`ports-filter-${key}`}
-                type="button"
-                onClick={() => setPortFilter(key)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  portFilter === key
-                    ? "bg-zinc-700 text-white"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1 rounded-lg bg-zinc-900/90 p-0.5 ring-1 ring-inset ring-zinc-800">
+              {(
+                [
+                  ["all", "All Ports"],
+                  ["unexpected", "Unexpected"],
+                  ["expected", "Expected"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  id={`ports-filter-${key}`}
+                  type="button"
+                  onClick={() => setPortFilter(key)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    portFilter === key
+                      ? "bg-zinc-700 text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <ExportMenu
+              idPrefix="export-ports"
+              filename="labwatch-listening-ports"
+              rows={filteredPorts}
+              columns={[
+                { key: "hostname", label: "Host" },
+                { key: "protocol", label: "Protocol" },
+                { key: "bind_address", label: "Bind Address" },
+                { key: "port", label: "Port" },
+                { key: "service_name", label: "Service" },
+                { key: "process_name", label: "Process" },
+                { key: "pid", label: "PID" },
+                { key: "expected", label: "Expected" },
+                { key: "baseline_notes", label: "Notes" },
+              ]}
+            />
           </div>
         </div>
 

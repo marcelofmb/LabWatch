@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   Ban,
   CheckCircle2,
@@ -12,8 +13,10 @@ import {
 import type { UfwEventRecord } from "@/lib/types";
 import { getServiceName } from "@/lib/services";
 import { formatRelativeTime, formatTimestamp } from "@/lib/format";
+import { buildUfwDenyCommand } from "@/lib/network";
 import { useSimulator } from "./SimulatorContext";
 import { CopyCommandButton } from "./CopyCommandButton";
+import { ExportMenu } from "./ExportMenu";
 
 interface FirewallResponse {
   summary: {
@@ -50,12 +53,24 @@ interface FirewallResponse {
 
 export function FirewallClient() {
   const { tickCount } = useSimulator();
+  const searchParams = useSearchParams();
+  const paramHost = searchParams.get("host");
+  const paramSearch = searchParams.get("search");
+  const queryKey = `${paramHost ?? ""}|${paramSearch ?? ""}`;
+
   const [data, setData] = useState<FirewallResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionFilter, setActionFilter] = useState<"All" | "BLOCK" | "ALLOW">("All");
   const [protocolFilter, setProtocolFilter] = useState<"All" | "TCP" | "UDP">("All");
-  const [hostFilter, setHostFilter] = useState("All");
-  const [search, setSearch] = useState("");
+  const [hostFilter, setHostFilter] = useState(paramHost || "All");
+  const [search, setSearch] = useState(paramSearch || "");
+  const [appliedKey, setAppliedKey] = useState(queryKey);
+
+  if (appliedKey !== queryKey) {
+    setAppliedKey(queryKey);
+    if (paramHost) setHostFilter(paramHost);
+    if (paramSearch !== null) setSearch(paramSearch);
+  }
 
   const fetchData = useCallback(async () => {
     const params = new URLSearchParams();
@@ -265,11 +280,18 @@ export function FirewallClient() {
                       </div>
                     </td>
                     <td className="px-5 py-2.5 text-right whitespace-nowrap">
-                      <CopyCommandButton
-                        command={`sudo ufw insert 1 deny from ${item.source_ip} to any`}
-                        label="UFW Deny"
-                        variant="danger"
-                      />
+                      {(() => {
+                        const cmd = buildUfwDenyCommand(item.source_ip, true);
+                        return cmd ? (
+                          <CopyCommandButton
+                            command={cmd}
+                            label="UFW Deny"
+                            variant="danger"
+                          />
+                        ) : (
+                          <span className="text-zinc-600">—</span>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -293,9 +315,27 @@ export function FirewallClient() {
             <h2 className="text-sm font-semibold text-zinc-100">
               UFW Connection Log
             </h2>
-            <span className="font-mono text-xs tabular-nums text-zinc-500">
-              {data ? `${data.events.length} events` : "Loading..."}
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
+                {data ? `${data.events.length} events` : "Loading..."}
+              </span>
+              <ExportMenu
+                idPrefix="export-ufw"
+                filename="labwatch-ufw-events"
+                rows={data?.events ?? []}
+                columns={[
+                  { key: "timestamp", label: "Timestamp" },
+                  { key: "hostname", label: "Host" },
+                  { key: "action", label: "Action" },
+                  { key: "source_ip", label: "Source IP" },
+                  { key: "dest_ip", label: "Dest IP" },
+                  { key: "dest_port", label: "Dest Port" },
+                  { key: "protocol", label: "Protocol" },
+                  { key: "interface_in", label: "Interface In" },
+                  { key: "raw_log", label: "Raw Log" },
+                ]}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -414,15 +454,21 @@ export function FirewallClient() {
                     {ev.interface_in || ev.interface_out || "—"}
                   </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                    {ev.action === "BLOCK" ? (
-                      <CopyCommandButton
-                        command={`sudo ufw insert 1 deny from ${ev.source_ip} to any`}
-                        label="Deny IP"
-                        variant="subtle"
-                      />
-                    ) : (
-                      <span className="text-zinc-600">—</span>
-                    )}
+                    {(() => {
+                      const cmd =
+                        ev.action === "BLOCK"
+                          ? buildUfwDenyCommand(ev.source_ip, true)
+                          : null;
+                      return cmd ? (
+                        <CopyCommandButton
+                          command={cmd}
+                          label="Deny IP"
+                          variant="subtle"
+                        />
+                      ) : (
+                        <span className="text-zinc-600">—</span>
+                      );
+                    })()}
                   </td>
                 </tr>
               ))}
