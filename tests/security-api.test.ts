@@ -338,6 +338,101 @@ describe("LabWatch API & Security Regression Suite", () => {
         })
       );
       expect(sameOriginGet.status).toBe(200);
+
+      // Cross-origin POST login CSRF must be blocked with 403
+      const loginCsrf = await session.POST(
+        new Request("http://localhost:3000/api/auth/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Host: "localhost:3000",
+            Origin: "https://attacker.example",
+          },
+          body: JSON.stringify({ apiKey: TEST_MASTER_KEY }),
+        })
+      );
+      expect(loginCsrf.status).toBe(403);
+
+      // Cross-origin DELETE logout CSRF must be blocked with 403
+      const logoutCsrf = await session.DELETE(
+        new Request("http://localhost:3000/api/auth/session", {
+          method: "DELETE",
+          headers: {
+            Cookie: cookiePair,
+            Host: "localhost:3000",
+            Origin: "https://attacker.example",
+          },
+        })
+      );
+      expect(logoutCsrf.status).toBe(403);
+
+      // Same-origin DELETE succeeds and clears session cookie
+      const logoutOk = await session.DELETE(
+        new Request("http://localhost:3000/api/auth/session", {
+          method: "DELETE",
+          headers: {
+            Cookie: cookiePair,
+            Host: "localhost:3000",
+            Origin: "http://localhost:3000",
+          },
+        })
+      );
+      expect(logoutOk.status).toBe(200);
+      const clearedCookie = logoutOk.headers.get("set-cookie") || "";
+      expect(clearedCookie).toContain("labwatch_session=;");
+      expect(clearedCookie.toLowerCase()).toContain("max-age=0");
+    });
+
+    it("rejects disabling requireApiKey via PATCH /api/settings and ignores untrusted proxy headers", async () => {
+      const settings = await import("@/app/api/settings/route");
+      const { getClientIdentifier } = await import("@/lib/http-security");
+
+      const patchDisable = await settings.PATCH(
+        new Request("http://localhost/api/settings", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "X-API-Key": TEST_MASTER_KEY,
+          },
+          body: JSON.stringify({ requireApiKey: false }),
+        })
+      );
+      expect(patchDisable.status).toBe(400);
+
+      const getSettings = await settings.GET(
+        new Request("http://localhost/api/settings", {
+          headers: { "X-API-Key": TEST_MASTER_KEY },
+        })
+      );
+      expect(getSettings.status).toBe(200);
+      const settingsJson = (await getSettings.json()) as {
+        apiAuth: { requireApiKey: boolean };
+      };
+      expect(settingsJson.apiAuth.requireApiKey).toBe(true);
+
+      const prevTrustProxy = process.env.LABWATCH_TRUST_PROXY;
+      try {
+        delete process.env.LABWATCH_TRUST_PROXY;
+        const spoofedReq = new Request("http://localhost/api/overview", {
+          headers: {
+            "X-Forwarded-For": "203.0.113.99",
+            "X-Real-IP": "198.51.100.77",
+          },
+        });
+        expect(getClientIdentifier(spoofedReq)).toBe("direct");
+
+        process.env.LABWATCH_TRUST_PROXY = "false";
+        expect(getClientIdentifier(spoofedReq)).toBe("direct");
+
+        process.env.LABWATCH_TRUST_PROXY = "true";
+        expect(getClientIdentifier(spoofedReq)).toBe("203.0.113.99");
+      } finally {
+        if (prevTrustProxy === undefined) {
+          delete process.env.LABWATCH_TRUST_PROXY;
+        } else {
+          process.env.LABWATCH_TRUST_PROXY = prevTrustProxy;
+        }
+      }
     });
   });
 
@@ -393,7 +488,7 @@ describe("LabWatch API & Security Regression Suite", () => {
         // Invalid source_ip command injection attempt
         {
           hostname: "web-01",
-          ssh: [{ event_type: "failed_password", username: "root", source_ip: "8.8.8.8;id", port: 22 }],
+          ssh: [{ event_type: "failed_password", username: "root", source_ip: "203.0.113.8;id", port: 22 }],
         },
         // Out-of-bounds port
         {

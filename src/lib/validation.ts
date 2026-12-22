@@ -280,7 +280,6 @@ export const SettingsPatchSchema = z
   .object({
     retentionDays: z.number().int().min(1).max(3650).optional(),
     autoEnabled: z.boolean().optional(),
-    requireApiKey: z.boolean().optional(),
   })
   .strict();
 

@@ -58,7 +58,6 @@ export function SettingsClient() {
 
   const [retentionDays, setRetentionDays] = useState(30);
   const [autoEnabled, setAutoEnabled] = useState(true);
-  const [requireApiKey, setRequireApiKey] = useState(false);
   const [savingRetention, setSavingRetention] = useState(false);
   const [purging, setPurging] = useState(false);
 
@@ -83,7 +82,6 @@ export function SettingsClient() {
       setData(json);
       setRetentionDays(json.retention.retentionDays);
       setAutoEnabled(json.retention.autoEnabled);
-      setRequireApiKey(json.apiAuth.requireApiKey);
       if (json.hosts.length > 0) {
         setBaselineForm((prev) => (prev.hostname ? prev : { ...prev, hostname: json.hosts[0].hostname }));
       }
@@ -151,25 +149,6 @@ export function SettingsClient() {
       }
     } finally {
       setPurging(false);
-    }
-  };
-
-  const handleToggleRequireApiKey = async () => {
-    const next = !requireApiKey;
-    const res = await fetch("/api/settings", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requireApiKey: next }),
-    });
-    if (res.ok) {
-      setRequireApiKey(next);
-      showNotice(
-        "emerald",
-        next
-          ? "POST /api/ingest now requires a valid X-API-Key header."
-          : "API key enforcement disabled (env LABWATCH_API_KEY still applies if set)."
-      );
-      await fetchSettings();
     }
   };
 
@@ -575,18 +554,12 @@ export function SettingsClient() {
             }`}>
               ENV: {data?.apiAuth.envKeyConfigured ? "CONFIGURED" : "UNSET"}
             </span>
-            <button
-              id="toggle-require-api-key"
-              type="button"
-              onClick={() => void handleToggleRequireApiKey()}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset cursor-pointer ${
-                requireApiKey
-                  ? "bg-amber-500/15 text-amber-300 ring-amber-500/35"
-                  : "bg-zinc-900 text-zinc-400 ring-zinc-700 hover:text-zinc-200"
-              }`}
+            <span
+              id="api-auth-enforced-badge"
+              className="rounded-md bg-emerald-500/15 px-2.5 py-1 font-mono text-[10px] font-medium text-emerald-300 ring-1 ring-inset ring-emerald-500/30"
             >
-              Require X-API-Key: {requireApiKey ? "ON" : "OFF"}
-            </button>
+              AUTH: FAIL-CLOSED (ENFORCED)
+            </span>
           </div>
         </div>
 

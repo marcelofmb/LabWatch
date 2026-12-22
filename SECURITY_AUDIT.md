@@ -234,11 +234,28 @@ All **14 findings** (2 Critical, 6 High, 5 Medium, 1 Low) were documented, remed
 
 Automated regression suites and build checks added and executed after all patches:
 
-- **Next.js / API / Security Helpers (`npm test` -> `tests/security-api.test.ts`):** 14/14 tests passed
+- **Next.js / API / Security Helpers (`npm test` -> `tests/security-api.test.ts`):** 15/15 tests passed
   - Fail-closed `401 Unauthorized` across `/api/ingest`, `/api/overview`, `/api/ssh`, `/api/firewall`, `/api/infrastructure`, `/api/topology`, `/api/rules`, `/api/webhooks`, `/api/settings`, `/api/search`, `/api/simulator`, and `/api/events/[id]` on missing, blank, or invalid `X-API-Key`, and when `LABWATCH_API_KEY` is unset or whitespace-only
-  - Constant-time key verification (`SHA-256` + `crypto.timingSafeEqual`), collector key scoping (`POST /api/ingest` only + revocation), and `HttpOnly; SameSite=Strict` session cookies with CSRF `Origin`/`Host` enforcement
+  - Constant-time key verification (`SHA-256` + `crypto.timingSafeEqual`), collector key scoping (`POST /api/ingest` only + revocation), and `HttpOnly; SameSite=Strict` session cookies with CSRF `Origin`/`Host` enforcement on mutations plus `POST`/`DELETE /api/auth/session`
+  - Read-only fail-closed Settings enforcement (`PATCH /api/settings` rejects `{ requireApiKey: false }` with `400`, `GET /api/settings` reports `requireApiKey: true`) and proxy-header trust gating (`LABWATCH_TRUST_PROXY=true`)
   - Bounded JSON reading (`413 Payload Too Large` > `1 MiB` ingest / `128 KiB` admin), strict `.strict()` Zod schemas (`400 Bad Request`), and `429 Too Many Requests` rate limiting with `Retry-After`
   - Parameterized SQLite storage of untrusted XSS/SQLi payloads, `0700`/`0600` database directory & file modes, OWASP CSV formula neutralization (`sanitizeCsvCell`), IP-validated CLI command builders, SSRF & CRLF header injection prevention, masked webhook responses, `next.config.ts` security headers, and `safeApiError` redaction
 - **Python Collector (`pytest -v agent/test_collector.py`):** 7/7 tests passed
   - Syslog/ISO `auth.log`, `ufw.log`, and `ss -tulnp` parsing, ReDoS resilience on 64 KiB crafted `sudo` lines, non-UTF-8 / NUL / oversized line truncation & tail draining, `0o600` atomic state file persistence, `shell=False` + `--` container-ID validation, URL scheme checks, and strict `ssl.CERT_REQUIRED` + hostname TLS verification
 - **Static Checks & Production Build:** `python3 -m py_compile agent/collector.py`, `npx tsc --noEmit`, `npm run lint`, and `npm run build` all exited cleanly with status `0`
+
+---
+
+## Post-Audit Follow-Up Hardening (2026-12-22)
+
+Following a secondary audit of the GitHub repository and tracked files, the following privacy, OPSEC, and defense-in-depth improvements were applied:
+
+1. **Pre-Seeded API Key Removal (`src/lib/seed.ts`, `src/lib/db.ts`):** Removed the legacy pre-seeded `lw_live_seed` collector key placeholder and added startup cleanup (`DELETE FROM api_keys WHERE key_prefix = 'lw_live_seed'`) for existing databases.
+2. **Demo Data & Documentation Hygiene (`src/lib/seed.ts`, `src/lib/simulator.ts`, `src/lib/rules-engine.ts`, `README.md`, `tests/security-api.test.ts`):**
+   - Replaced private LAN IPs (`192.168.178.*`), real third-party public IPv4 literals, and personal usernames with RFC 5737 documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and generic `labadmin` usernames.
+   - Replaced sample Discord/Slack webhook URLs with RFC 2606 `.example.invalid` placeholder URLs (while keeping `isPlaceholderUrl` backward compatible with legacy placeholder tokens).
+   - Updated `README.md` to accurately document fail-closed authentication, v2 features, clean-start options, and the hardened `systemd` unit matching `agent/labwatch-collector.service`.
+3. **Login/Logout CSRF & Cookie Parity (`src/app/api/auth/session/route.ts`, `src/lib/auth.ts`):** Exported `isSameOriginForCookieMutation` and enforced same-origin checks on both `POST` and `DELETE /api/auth/session`, added rate limiting to `DELETE`, and matched `secure` cookie flags when clearing sessions.
+4. **Proxy Header Trust Gating & Bounded Rate-Limit Store (`src/lib/http-security.ts`, `src/lib/auth.ts`):** Restricted trust of `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Host`, and `X-Forwarded-Proto` behind explicit `LABWATCH_TRUST_PROXY=true`, and added oldest-entry eviction when the in-memory rate-limit store exceeds 5,000 entries.
+5. **Fail-Closed Settings UI & Strict Schema (`src/components/SettingsClient.tsx`, `src/app/api/settings/route.ts`, `src/lib/validation.ts`):** Removed the misleading `Require X-API-Key: ON/OFF` toggle button in favor of a read-only `AUTH: FAIL-CLOSED (ENFORCED)` status badge, locked `apiAuth.requireApiKey` to `true`, and removed `requireApiKey` from `SettingsPatchSchema` so `{ requireApiKey: false }` is rejected with `400`.
+6. **Deployment Controls (`src/lib/db.ts`, `docker-compose.yml`, `.env.example`):** Added `LABWATCH_SEED_DEMO=false` for clean production starts without demo rows, alongside the configurable `LABWATCH_NO_NEW_PRIVILEGES` flag for Ubuntu Snap Docker compatibility.

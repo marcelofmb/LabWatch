@@ -216,13 +216,17 @@ function initDatabase(): Database.Database {
 
   db.exec(SCHEMA_SQL);
 
+  const seedDemoEnabled = process.env.LABWATCH_SEED_DEMO !== "false";
+
   const seededRow = db
     .prepare("SELECT value FROM app_settings WHERE key = 'seeded'")
     .get() as { value: string } | undefined;
 
   if (!seededRow || seededRow.value !== "1") {
     const seedTx = db.transaction(() => {
-      seedDatabase(db);
+      if (seedDemoEnabled) {
+        seedDatabase(db);
+      }
       db.prepare(
         "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('seeded', '1')"
       ).run();
@@ -239,7 +243,16 @@ function initDatabase(): Database.Database {
 
   if (!seededV2Row || seededV2Row.value !== "1") {
     const seedV2Tx = db.transaction(() => {
-      seedV2Defaults(db);
+      if (seedDemoEnabled) {
+        seedV2Defaults(db);
+      } else {
+        const insertSettingIgnore = db.prepare(
+          "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)"
+        );
+        insertSettingIgnore.run("retention_days", "30");
+        insertSettingIgnore.run("retention_auto_enabled", "true");
+        insertSettingIgnore.run("require_api_key", "true");
+      }
       db.prepare(
         "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('seeded_v2', '1')"
       ).run();

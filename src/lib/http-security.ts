@@ -26,14 +26,16 @@ export function resetRateLimits(): void {
 }
 
 export function getClientIdentifier(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  if (process.env.LABWATCH_TRUST_PROXY === "true") {
+    const forwarded = request.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const first = forwarded.split(",")[0]?.trim();
+      if (first) return first;
+    }
+    const realIp = request.headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
   }
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  return "local";
+  return "direct";
 }
 
 export function checkRateLimit(
@@ -52,6 +54,11 @@ export function checkRateLimit(
   if (store.size > 5000) {
     for (const [k, v] of store.entries()) {
       if (v.resetAt <= now) store.delete(k);
+    }
+    while (store.size >= 5000) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey === undefined) break;
+      store.delete(oldestKey);
     }
   }
 

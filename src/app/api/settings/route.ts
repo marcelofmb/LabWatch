@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { getMasterApiKey, requireApiAuth } from "@/lib/auth";
-import { getDb, getSetting, setSetting } from "@/lib/db";
+import { getDb, setSetting } from "@/lib/db";
 import {
   checkRateLimit,
   DEFAULT_ADMIN_MAX_BYTES,
@@ -91,7 +91,7 @@ export async function GET(request: Request) {
     }));
 
     const envKeyConfigured = getMasterApiKey() !== null;
-    const requireApiKey = getSetting("require_api_key", "true") === "true";
+    const requireApiKey = true;
 
     return NextResponse.json({
       retention: {
@@ -149,14 +149,10 @@ export async function PATCH(request: Request) {
       setSetting("retention_auto_enabled", body.autoEnabled ? "true" : "false");
     }
 
-    if (typeof body.requireApiKey === "boolean") {
-      setSetting("require_api_key", body.requireApiKey ? "true" : "false");
-    }
-
     return NextResponse.json({
       ok: true,
       retention: getRetentionConfig(),
-      requireApiKey: getSetting("require_api_key", "true") === "true",
+      requireApiKey: true,
     });
   } catch (err) {
     return safeApiError(err, 500, "Failed to update settings");

@@ -8,12 +8,15 @@
 - **SSH & Auth Monitor (`/ssh`)**: Parses `/var/log/auth.log` events (failed vs. accepted logins, invalid usernames, `sudo` escalations), top attacking IPs, and one-click copy-pasteable `sudo ufw deny from <IP>` and Fail2Ban commands.
 - **UFW Firewall Monitor (`/firewall`)**: Tracks `UFW BLOCK` and `UFW ALLOW` events with Top Targeted Ports, Top Blocked IPs, protocol/action filters, and quick UFW deny rules.
 - **Docker & Open Ports Monitor (`/infrastructure`)**: Monitors container status (`running`, `restarting`, `exited`), CPU/RAM usage, `privileged` mode and `0.0.0.0` exposure flags, plus `ss -tulnp` listening port drift detection (`Expected` vs. `Unexpected`) with baseline approve/revoke actions.
-- **Ingestion API & Simulator**: `POST /api/ingest` accepts structured JSON telemetry batches (`ssh`, `ufw`, `docker`, `ports`) with optional `X-API-Key` auth. Toggle **Simulate Home Lab Traffic: ON/OFF** in the top navigation bar to generate realistic live events before connecting real hosts.
+- **Host Topology & Attack Map (`/topology`)**: Interactive SVG network graph linking monitored Linux hosts, exposed Docker containers, and attacking source IPs with severity-colored edges and a slide-over inspection drawer.
+- **Detection Rules & Alerting (`/rules`)**: Configurable threshold rules (SSH bursts, unexpected ports, Docker restart loops, UFW floods) with SSRF-protected Discord, Slack, and generic JSON webhooks plus delivery logs.
+- **Settings, Retention & Exports (`/settings`)**: Log retention pruning, approved port baseline management, scoped collector API key creation/revocation, CSV/JSON log exports (with spreadsheet formula neutralization), and a `Cmd/Ctrl + K` command palette.
+- **Ingestion API & Simulator**: `POST /api/ingest` accepts structured JSON telemetry batches (`ssh`, `ufw`, `docker`, `ports`) with required fail-closed `X-API-Key` authentication (master key or scoped collector keys). Toggle **Simulate Home Lab Traffic: ON/OFF** in the top navigation bar to generate realistic live events before connecting real hosts.
 
 ## Tech Stack
 
 - **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Lucide React, Recharts
-- **Backend & Storage:** Next.js Route Handlers + SQLite via `better-sqlite3` (`./data/labwatch.db` auto-created and seeded on first request)
+- **Backend & Storage:** Next.js Route Handlers + SQLite via `better-sqlite3` (`./data/labwatch.db` auto-created with `0700`/`0600` permissions)
 - **Collector Agent:** Python 3 stdlib only (`agent/collector.py`)
 
 ## Docker Deployment (`<YOUR_SERVER_IP>:9090`)
@@ -26,6 +29,8 @@ Deploy the dashboard on your Docker server so it listens at `http://<YOUR_SERVER
    # Defaults: LABWATCH_BIND_IP=127.0.0.1, LABWATCH_PORT=9090, LABWATCH_HOSTNAME=docker-srv01
    # Set LABWATCH_BIND_IP=<YOUR_SERVER_IP> for trusted LAN access (or keep 127.0.0.1 behind a reverse proxy)
    # Required: generate LABWATCH_API_KEY (e.g. openssl rand -hex 32)
+   # Optional: set LABWATCH_SEED_DEMO=false on a fresh database to start without demo hosts/events/alerts
+   # Optional: set LABWATCH_TRUST_PROXY=true ONLY behind a trusted reverse proxy setting X-Forwarded-* headers
    ```
 
 2. Build and start the dashboard:
@@ -73,7 +78,9 @@ Deploy the dashboard on your Docker server so it listens at `http://<YOUR_SERVER
 
 ## Ingestion API (`POST /api/ingest`)
 
-If `LABWATCH_API_KEY` is set in `.env`, send the matching `X-API-Key` header.
+Authentication is **always required and fails closed** when `LABWATCH_API_KEY` is unset or blank. Send the matching `X-API-Key` header using either `LABWATCH_API_KEY` or a scoped collector key generated in `/settings` (scoped collector keys are accepted exclusively on `POST /api/ingest`).
+
+All API routes apply rate limiting, bounded request body caps (`1 MiB` on `/api/ingest`, `128 KiB` on admin routes), strict Zod schemas, CSRF origin checks on cookie-authenticated mutations (including login/logout), and security headers (`CSP`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`).
 
 ```bash
 curl -X POST http://<YOUR_SERVER_IP>:9090/api/ingest \
@@ -172,7 +179,22 @@ python3 agent/collector.py --once --dry-run --state-file /tmp/labwatch-state.jso
    RestartSec=10
    StandardOutput=journal
    StandardError=journal
+
+   # Recommended: create a dedicated service user (`labwatch`) with `adm` and `docker` group membership
+   # instead of root where permitted by your log/socket permissions:
+   # User=labwatch
+   # SupplementaryGroups=adm docker systemd-journal
    User=root
+   NoNewPrivileges=yes
+   PrivateTmp=yes
+   ProtectHome=yes
+   ProtectControlGroups=yes
+   ProtectKernelTunables=yes
+   ProtectKernelModules=yes
+   ProtectSystem=strict
+   ReadOnlyPaths=/var/log
+   ReadWritePaths=/var/lib/labwatch
+   UMask=0077
 
    [Install]
    WantedBy=multi-user.target

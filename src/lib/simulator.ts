@@ -16,14 +16,14 @@ const LAB_HOSTS = [
 ] as const;
 
 const ATTACKER_IPS = [
-  "185.220.101.45",
-  "45.155.205.93",
-  "91.240.118.172",
-  "193.142.146.35",
-  "103.145.13.68",
-  "167.94.138.42",
-  "141.98.10.22",
-  "80.82.77.139",
+  "203.0.113.45",
+  "203.0.113.93",
+  "203.0.113.172",
+  "198.51.100.35",
+  "198.51.100.68",
+  "198.51.100.42",
+  "203.0.113.22",
+  "198.51.100.139",
 ] as const;
 
 const INVALID_USERS = [
@@ -82,7 +82,7 @@ export function runSimulatorTick(): IngestResult {
     ssh.push({
       timestamp: nowIso,
       event_type: Math.random() < 0.5 ? "accepted_publickey" : "sudo_escalation",
-      username: "marcelo",
+      username: "labadmin",
       source_ip: Math.random() < 0.5 ? "192.168.1.50" : "local",
       port: 51400,
       auth_method: "publickey",

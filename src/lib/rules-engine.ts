@@ -217,7 +217,11 @@ export function formatWebhookPayload(
 }
 
 function isPlaceholderUrl(url: string): boolean {
-  return url.includes("sample-labwatch-token") || url.includes("sample-token");
+  return (
+    url.includes(".example.invalid") ||
+    url.includes("sample-labwatch-token") ||
+    url.includes("sample-token")
+  );
 }
 
 export async function dispatchWebhook(

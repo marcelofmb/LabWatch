@@ -95,7 +95,7 @@ export function parseCookieValue(cookieHeader: string | null, name: string): str
   return null;
 }
 
-function isSameOriginForCookieMutation(request: Request): boolean {
+export function isSameOriginForCookieMutation(request: Request): boolean {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return true;
@@ -106,8 +106,10 @@ function isSameOriginForCookieMutation(request: Request): boolean {
     const fetchSite = request.headers.get("sec-fetch-site");
     return fetchSite !== "cross-site";
   }
-  const expectedHost =
-    request.headers.get("x-forwarded-host") || request.headers.get("host");
+  const trustProxy = process.env.LABWATCH_TRUST_PROXY === "true";
+  const expectedHost = trustProxy
+    ? request.headers.get("x-forwarded-host") || request.headers.get("host")
+    : request.headers.get("host");
   if (!expectedHost) return false;
   try {
     return new URL(origin).host === expectedHost;

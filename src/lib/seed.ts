@@ -31,12 +31,12 @@ export function seedDatabase(db: Database.Database): void {
     items[Math.floor(rand() * items.length)];
 
   const attackerIps = [
-    "185.220.101.45",
-    "45.155.205.93",
-    "91.240.118.172",
-    "193.142.146.35",
-    "103.145.13.68",
-    "167.94.138.42",
+    "203.0.113.45",
+    "203.0.113.93",
+    "203.0.113.172",
+    "198.51.100.35",
+    "198.51.100.68",
+    "198.51.100.42",
   ] as const;
   const invalidUsers = [
     "root",
@@ -97,12 +97,12 @@ export function seedDatabase(db: Database.Database): void {
 
   // Accepted SSH publickey logins & sudo escalations
   const adminSessions = [
-    { mins: 18, host: "docker-srv01", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/bin/docker compose up -d" },
-    { mins: 95, host: "pi-edge-gw", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/sbin/ufw reload" },
-    { mins: 240, host: "pve-node01", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/bin/apt upgrade -y" },
-    { mins: 480, host: "nas-vault01", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/sbin/zpool status -x" },
-    { mins: 810, host: "docker-srv01", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/bin/systemctl restart traefik" },
-    { mins: 1120, host: "pve-node01", user: "marcelo", ip: "192.168.1.50", cmd: "/usr/sbin/qm list" },
+    { mins: 18, host: "docker-srv01", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/bin/docker compose up -d" },
+    { mins: 95, host: "pi-edge-gw", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/sbin/ufw reload" },
+    { mins: 240, host: "pve-node01", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/bin/apt upgrade -y" },
+    { mins: 480, host: "nas-vault01", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/sbin/zpool status -x" },
+    { mins: 810, host: "docker-srv01", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/bin/systemctl restart traefik" },
+    { mins: 1120, host: "pve-node01", user: "labadmin", ip: "192.168.1.50", cmd: "/usr/sbin/qm list" },
   ];
   for (const s of adminSessions) {
     insertSsh.run(
@@ -174,7 +174,7 @@ export function seedDatabase(db: Database.Database): void {
       const target = isAllow ? pick(allowPorts) : pick(blockPorts);
       const srcIp = isAllow
         ? `192.168.1.${50 + Math.floor(rand() * 30)}`
-        : pick([...attackerIps, "141.98.10.22", "80.82.77.139", "194.26.135.88"]);
+        : pick([...attackerIps, "203.0.113.22", "198.51.100.139", "203.0.113.88"]);
       const iface = target.port === 51820 ? "wg0" : "eth0";
       const spt = 20000 + Math.floor(rand() * 40000);
       const dstIp = hostIpMap[host];
@@ -288,40 +288,40 @@ export function seedDatabase(db: Database.Database): void {
 
   const securityEvents = [
     [isoAgo(4), "docker-srv01", "0.0.0.0", "Port Scan", "unexpected_port", "Unexpected open port 2375/tcp (dockerd) on 0.0.0.0", "Unencrypted Docker daemon TCP socket exposed outside approved baseline.", "Critical", "Open"],
-    [isoAgo(8), "pi-edge-gw", "185.220.101.45", "SSH", "invalid_user", "SSH brute-force burst: invalid user 'root' from 185.220.101.45", "18 failed authentication attempts within 4 minutes targeting sshd.", "Critical", "Open"],
+    [isoAgo(8), "pi-edge-gw", "203.0.113.45", "SSH", "invalid_user", "SSH brute-force burst: invalid user 'root' from 203.0.113.45", "18 failed authentication attempts within 4 minutes targeting sshd.", "Critical", "Open"],
     [isoAgo(11), "docker-srv01", "", "Docker", "container_unhealthy", "Container paperless-worker is restarting (exit code 1)", "Memory limit pressure detected (890 / 1024 MB) before crash loop.", "High", "Open"],
     [isoAgo(14), "nas-vault01", "", "Docker", "container_unhealthy", "Container redis-cache is restarting (OOM killed)", "Exit code 137 on nas-vault01; check maxmemory eviction policy.", "High", "Open"],
     [isoAgo(19), "pi-edge-gw", "0.0.0.0", "Port Scan", "unexpected_port", "Unexpected open port 8888/tcp (ncat) on 0.0.0.0", "Listening socket not present in host baseline (pid 3190).", "Critical", "Open"],
-    [isoAgo(22), "pi-edge-gw", "193.142.146.35", "Port Scan", "port_scan", "Multi-port scan blocked from 193.142.146.35 (5 ports)", "UFW dropped SYN packets targeting ports 22, 445, 2375, 3389, 5432 on eth0.", "High", "Open"],
+    [isoAgo(22), "pi-edge-gw", "198.51.100.35", "Port Scan", "port_scan", "Multi-port scan blocked from 198.51.100.35 (5 ports)", "UFW dropped SYN packets targeting ports 22, 445, 2375, 3389, 5432 on eth0.", "High", "Open"],
     [isoAgo(26), "docker-srv01", "", "Docker", "privileged_container", "Container homeassistant running in privileged mode", "Bound to 0.0.0.0:8123->8123/tcp with full host device capabilities.", "High", "Acknowledged"],
-    [isoAgo(31), "docker-srv01", "45.155.205.93", "SSH", "failed_password", "Failed SSH password for 'admin' from 45.155.205.93", "Repeated dictionary attempts against docker-srv01.", "High", "Open"],
-    [isoAgo(38), "pi-edge-gw", "91.240.118.172", "UFW", "ufw_block", "UFW BLOCK TCP 2375 (Docker API) from 91.240.118.172", "Inbound connection dropped on interface eth0.", "High", "Open"],
-    [isoAgo(45), "docker-srv01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by marcelo: /usr/bin/docker compose up -d", "Interactive TTY session pts/0 elevated to root.", "Medium", "Acknowledged"],
+    [isoAgo(31), "docker-srv01", "203.0.113.93", "SSH", "failed_password", "Failed SSH password for 'admin' from 203.0.113.93", "Repeated dictionary attempts against docker-srv01.", "High", "Open"],
+    [isoAgo(38), "pi-edge-gw", "203.0.113.172", "UFW", "ufw_block", "UFW BLOCK TCP 2375 (Docker API) from 203.0.113.172", "Inbound connection dropped on interface eth0.", "High", "Open"],
+    [isoAgo(45), "docker-srv01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by labadmin: /usr/bin/docker compose up -d", "Interactive TTY session pts/0 elevated to root.", "Medium", "Acknowledged"],
     [isoAgo(52), "nas-vault01", "0.0.0.0", "Port Scan", "unexpected_port", "Unexpected open port 9099/tcp (python3) on 0.0.0.0", "New Python HTTP listener detected outside approved baseline.", "Critical", "Open"],
     [isoAgo(61), "docker-srv01", "", "Docker", "privileged_container", "Container portainer-agent running in privileged mode", "Exposed on 0.0.0.0:9001->9001/tcp; consider binding to LAN IP.", "High", "Acknowledged"],
-    [isoAgo(74), "pve-node01", "103.145.13.68", "SSH", "invalid_user", "Invalid SSH user 'postgres' from 103.145.13.68", "Connection closed by preauth on port 22.", "Medium", "Open"],
-    [isoAgo(86), "pi-edge-gw", "141.98.10.22", "UFW", "ufw_block", "UFW BLOCK TCP 445 (SMB) from 141.98.10.22", "Blocked external SMB probe on eth0.", "Medium", "Open"],
-    [isoAgo(95), "pi-edge-gw", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for marcelo from 192.168.1.50", "ED25519 key verified on pi-edge-gw.", "Healthy", "Resolved"],
-    [isoAgo(96), "pi-edge-gw", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by marcelo: /usr/sbin/ufw reload", "Firewall rules reloaded by administrator.", "Medium", "Resolved"],
-    [isoAgo(118), "docker-srv01", "167.94.138.42", "UFW", "ufw_block", "UFW BLOCK TCP 3389 (RDP) from 167.94.138.42", "Automated scanner probe dropped on eth0.", "Low", "Open"],
+    [isoAgo(74), "pve-node01", "198.51.100.68", "SSH", "invalid_user", "Invalid SSH user 'postgres' from 198.51.100.68", "Connection closed by preauth on port 22.", "Medium", "Open"],
+    [isoAgo(86), "pi-edge-gw", "203.0.113.22", "UFW", "ufw_block", "UFW BLOCK TCP 445 (SMB) from 203.0.113.22", "Blocked external SMB probe on eth0.", "Medium", "Open"],
+    [isoAgo(95), "pi-edge-gw", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for labadmin from 192.168.1.50", "ED25519 key verified on pi-edge-gw.", "Healthy", "Resolved"],
+    [isoAgo(96), "pi-edge-gw", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by labadmin: /usr/sbin/ufw reload", "Firewall rules reloaded by administrator.", "Medium", "Resolved"],
+    [isoAgo(118), "docker-srv01", "198.51.100.42", "UFW", "ufw_block", "UFW BLOCK TCP 3389 (RDP) from 198.51.100.42", "Automated scanner probe dropped on eth0.", "Low", "Open"],
     [isoAgo(134), "nas-vault01", "", "Docker", "container_exited", "Container watchtower-legacy exited unexpectedly (code 1)", "Deprecated container left stopped on nas-vault01.", "Medium", "Acknowledged"],
     [isoAgo(148), "docker-srv01", "", "Docker", "exposed_all_interfaces", "Container traefik-proxy bound to 0.0.0.0 (80, 443)", "Expected edge ingress proxy listening on all interfaces.", "Low", "Resolved"],
-    [isoAgo(162), "pve-node01", "80.82.77.139", "UFW", "ufw_block", "UFW BLOCK TCP 23 (Telnet) from 80.82.77.139", "Blocked legacy Telnet scan on eth0.", "Low", "Resolved"],
-    [isoAgo(180), "docker-srv01", "185.220.101.45", "SSH", "failed_password", "Failed SSH password for 'ubuntu' from 185.220.101.45", "Part of automated credential stuffing sweep.", "High", "Open"],
-    [isoAgo(198), "pi-edge-gw", "194.26.135.88", "UFW", "ufw_block", "UFW BLOCK TCP 6379 (Redis) from 194.26.135.88", "Unauthorized Redis probe blocked at perimeter.", "Medium", "Open"],
+    [isoAgo(162), "pve-node01", "198.51.100.139", "UFW", "ufw_block", "UFW BLOCK TCP 23 (Telnet) from 198.51.100.139", "Blocked legacy Telnet scan on eth0.", "Low", "Resolved"],
+    [isoAgo(180), "docker-srv01", "203.0.113.45", "SSH", "failed_password", "Failed SSH password for 'ubuntu' from 203.0.113.45", "Part of automated credential stuffing sweep.", "High", "Open"],
+    [isoAgo(198), "pi-edge-gw", "203.0.113.88", "UFW", "ufw_block", "UFW BLOCK TCP 6379 (Redis) from 203.0.113.88", "Unauthorized Redis probe blocked at perimeter.", "Medium", "Open"],
     [isoAgo(215), "docker-srv01", "", "Docker", "exposed_all_interfaces", "Container uptime-kuma exposed on 0.0.0.0:3001->3001/tcp", "Accessible from all interfaces; verify LAN firewall rule.", "Medium", "Acknowledged"],
-    [isoAgo(240), "pve-node01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by marcelo: /usr/bin/apt upgrade -y", "Routine security patching on Proxmox host.", "Low", "Resolved"],
-    [isoAgo(275), "nas-vault01", "45.155.205.93", "SSH", "invalid_user", "Invalid SSH user 'deploy' from 45.155.205.93", "Rejected non-existent account login attempt.", "Medium", "Resolved"],
-    [isoAgo(310), "pi-edge-gw", "193.142.146.35", "UFW", "ufw_block", "UFW BLOCK TCP 5432 (PostgreSQL) from 193.142.146.35", "Dropped unsolicited PostgreSQL connection attempt.", "Medium", "Resolved"],
-    [isoAgo(360), "docker-srv01", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for marcelo from 192.168.1.50", "Routine key-based authentication.", "Healthy", "Resolved"],
-    [isoAgo(420), "pi-edge-gw", "91.240.118.172", "Port Scan", "port_scan", "SYN scan detected from 91.240.118.172 across 4 ports", "Targeted ports 22, 80, 443, 8080 on pi-edge-gw.", "High", "Resolved"],
-    [isoAgo(480), "nas-vault01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by marcelo: /usr/sbin/zpool status -x", "Storage pool integrity check executed.", "Healthy", "Resolved"],
-    [isoAgo(540), "pve-node01", "103.145.13.68", "SSH", "failed_password", "Failed SSH password for 'root' from 103.145.13.68", "Root password auth disabled; rejected.", "High", "Resolved"],
-    [isoAgo(615), "pi-edge-gw", "167.94.138.42", "UFW", "ufw_block", "UFW BLOCK UDP 51820 (WireGuard) from 167.94.138.42", "Unauthenticated handshake attempt dropped on wg0.", "Low", "Acknowledged"],
-    [isoAgo(690), "docker-srv01", "185.220.101.45", "UFW", "ufw_block", "UFW BLOCK TCP 22 (SSH) from 185.220.101.45", "Rate-limited source blocked by UFW.", "Medium", "Resolved"],
-    [isoAgo(780), "pve-node01", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for marcelo from 192.168.1.50", "Proxmox host maintenance session.", "Healthy", "Resolved"],
-    [isoAgo(860), "nas-vault01", "141.98.10.22", "UFW", "ufw_block", "UFW BLOCK TCP 8080 (HTTP-Alt) from 141.98.10.22", "Dropped proxy discovery probe on eth0.", "Low", "Resolved"],
-    [isoAgo(940), "pi-edge-gw", "194.26.135.88", "SSH", "invalid_user", "Invalid SSH user 'oracle' from 194.26.135.88", `Part of ${totalSshSeeded}-event 24h SSH baseline dataset.`, "Medium", "Resolved"],
+    [isoAgo(240), "pve-node01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by labadmin: /usr/bin/apt upgrade -y", "Routine security patching on Proxmox host.", "Low", "Resolved"],
+    [isoAgo(275), "nas-vault01", "203.0.113.93", "SSH", "invalid_user", "Invalid SSH user 'deploy' from 203.0.113.93", "Rejected non-existent account login attempt.", "Medium", "Resolved"],
+    [isoAgo(310), "pi-edge-gw", "198.51.100.35", "UFW", "ufw_block", "UFW BLOCK TCP 5432 (PostgreSQL) from 198.51.100.35", "Dropped unsolicited PostgreSQL connection attempt.", "Medium", "Resolved"],
+    [isoAgo(360), "docker-srv01", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for labadmin from 192.168.1.50", "Routine key-based authentication.", "Healthy", "Resolved"],
+    [isoAgo(420), "pi-edge-gw", "203.0.113.172", "Port Scan", "port_scan", "SYN scan detected from 203.0.113.172 across 4 ports", "Targeted ports 22, 80, 443, 8080 on pi-edge-gw.", "High", "Resolved"],
+    [isoAgo(480), "nas-vault01", "192.168.1.50", "SSH", "sudo_escalation", "Sudo command by labadmin: /usr/sbin/zpool status -x", "Storage pool integrity check executed.", "Healthy", "Resolved"],
+    [isoAgo(540), "pve-node01", "198.51.100.68", "SSH", "failed_password", "Failed SSH password for 'root' from 198.51.100.68", "Root password auth disabled; rejected.", "High", "Resolved"],
+    [isoAgo(615), "pi-edge-gw", "198.51.100.42", "UFW", "ufw_block", "UFW BLOCK UDP 51820 (WireGuard) from 198.51.100.42", "Unauthenticated handshake attempt dropped on wg0.", "Low", "Acknowledged"],
+    [isoAgo(690), "docker-srv01", "203.0.113.45", "UFW", "ufw_block", "UFW BLOCK TCP 22 (SSH) from 203.0.113.45", "Rate-limited source blocked by UFW.", "Medium", "Resolved"],
+    [isoAgo(780), "pve-node01", "192.168.1.50", "SSH", "accepted_publickey", "Accepted publickey SSH login for labadmin from 192.168.1.50", "Proxmox host maintenance session.", "Healthy", "Resolved"],
+    [isoAgo(860), "nas-vault01", "203.0.113.22", "UFW", "ufw_block", "UFW BLOCK TCP 8080 (HTTP-Alt) from 203.0.113.22", "Dropped proxy discovery probe on eth0.", "Low", "Resolved"],
+    [isoAgo(940), "pi-edge-gw", "203.0.113.88", "SSH", "invalid_user", "Invalid SSH user 'oracle' from 203.0.113.88", `Part of ${totalSshSeeded}-event 24h SSH baseline dataset.`, "Medium", "Resolved"],
   ] as const;
 
   for (const e of securityEvents) {
@@ -345,7 +345,7 @@ export function seedV2Defaults(db: Database.Database): void {
     const discordRes = insertWebhook.run(
       "Discord #sec-alerts",
       "discord",
-      "https://discord.com/api/webhooks/1234567890/sample-labwatch-token",
+      "https://discord.example.invalid/api/webhooks/0000000000/placeholder",
       0,
       "",
       isoAgo(60 * 24 * 5)
@@ -355,7 +355,7 @@ export function seedV2Defaults(db: Database.Database): void {
     const slackRes = insertWebhook.run(
       "Slack #homelab-siem",
       "slack",
-      "https://hooks.slack.com/services/T00000000/B00000000/sample-token",
+      "https://slack.example.invalid/services/T00000000/B00000000/placeholder",
       0,
       "",
       isoAgo(60 * 24 * 4)
@@ -481,12 +481,12 @@ export function seedV2Defaults(db: Database.Database): void {
         "discord",
         sshRuleId,
         "SSH Brute-Force Burst",
-        "[pi-edge-gw] 7 failed SSH attempts from 185.220.101.45 in 2m",
+        "[pi-edge-gw] 7 failed SSH attempts from 203.0.113.45 in 2m",
         "Critical",
         "delivered",
         204,
         "No Content",
-        JSON.stringify({ embeds: [{ title: "LabWatch Critical Alert", description: "SSH brute-force burst from 185.220.101.45 targeting pi-edge-gw", color: 15680580 }] }),
+        JSON.stringify({ embeds: [{ title: "LabWatch Critical Alert", description: "SSH brute-force burst from 203.0.113.45 targeting pi-edge-gw", color: 15680580 }] }),
         0,
         isoAgo(18),
       ],
@@ -511,12 +511,12 @@ export function seedV2Defaults(db: Database.Database): void {
         "discord",
         ufwRuleId,
         "UFW Perimeter Drop Flood",
-        "[pi-edge-gw] 19 UFW BLOCK events from 193.142.146.35 in 5m",
+        "[pi-edge-gw] 19 UFW BLOCK events from 198.51.100.35 in 5m",
         "High",
         "failed",
         429,
         '{"message":"You are being rate limited.","retry_after":1.42}',
-        JSON.stringify({ embeds: [{ title: "LabWatch High Alert", description: "UFW drop flood from 193.142.146.35", color: 16347926 }] }),
+        JSON.stringify({ embeds: [{ title: "LabWatch High Alert", description: "UFW drop flood from 198.51.100.35", color: 16347926 }] }),
         0,
         isoAgo(92),
       ],
