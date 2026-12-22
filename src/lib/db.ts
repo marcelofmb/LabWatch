@@ -247,6 +247,8 @@ function initDatabase(): Database.Database {
     seedV2Tx();
   }
 
+  db.prepare("DELETE FROM api_keys WHERE key_prefix = 'lw_live_seed'").run();
+
   restrictSqlitePermissions(dbPath);
 
   return db;

@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 
 function isoAgo(minutesAgo: number): string {
@@ -577,27 +576,6 @@ export function seedV2Defaults(db: Database.Database): void {
         (ran_at, retention_days, deleted_security_events, deleted_ssh_events, deleted_ufw_events, deleted_webhook_deliveries, trigger_source)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(isoAgo(360), 30, 142, 864, 1205, 18, "scheduled");
-  }
-
-  // Sample active API key metadata (hash of placeholder seed token — not usable in plaintext)
-  const existingKeys = (
-    db.prepare(`SELECT COUNT(*) AS cnt FROM api_keys`).get() as { cnt: number }
-  ).cnt;
-  if (existingKeys === 0) {
-    const placeholderHash = crypto
-      .createHash("sha256")
-      .update("labwatch-seed-fleet-key-placeholder-not-for-prod")
-      .digest("hex");
-    db.prepare(`
-      INSERT INTO api_keys (name, key_prefix, key_hash, last_used_at, created_at, revoked)
-      VALUES (?, ?, ?, ?, ?, 0)
-    `).run(
-      "Home Lab Fleet Collector",
-      "lw_live_seed",
-      placeholderHash,
-      isoAgo(14),
-      isoAgo(60 * 24 * 12)
-    );
   }
 }
 

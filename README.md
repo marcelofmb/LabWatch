@@ -16,22 +16,23 @@
 - **Backend & Storage:** Next.js Route Handlers + SQLite via `better-sqlite3` (`./data/labwatch.db` auto-created and seeded on first request)
 - **Collector Agent:** Python 3 stdlib only (`agent/collector.py`)
 
-## Docker Deployment (`192.168.178.31:9090`)
+## Docker Deployment (`<YOUR_SERVER_IP>:9090`)
 
-Deploy the dashboard on your Docker server so it listens at `http://192.168.178.31:9090` with a persistent SQLite volume (`labwatch_data`).
+Deploy the dashboard on your Docker server so it listens at `http://<YOUR_SERVER_IP>:9090` with a persistent SQLite volume (`labwatch_data`).
 
-1. (Optional) Configure environment variables:
+1. Configure environment variables (required):
    ```bash
    cp .env.example .env
-   # Defaults: LABWATCH_PORT=9090, LABWATCH_HOSTNAME=docker-srv01
-   # Set LABWATCH_API_KEY=<your-secret> to protect POST /api/ingest
+   # Defaults: LABWATCH_BIND_IP=127.0.0.1, LABWATCH_PORT=9090, LABWATCH_HOSTNAME=docker-srv01
+   # Set LABWATCH_BIND_IP=<YOUR_SERVER_IP> for trusted LAN access (or keep 127.0.0.1 behind a reverse proxy)
+   # Required: generate LABWATCH_API_KEY (e.g. openssl rand -hex 32)
    ```
 
 2. Build and start the dashboard:
    ```bash
    docker compose up -d --build
    ```
-   Open [http://192.168.178.31:9090](http://192.168.178.31:9090).
+   Open `http://<YOUR_SERVER_IP>:9090`.
 
 3. **Optional — also monitor the Docker host itself:**
    Start the containerized collector sidecar (`network_mode: host`, `pid: host`, read-only `/var/run/docker.sock` and `/var/log`):
@@ -39,7 +40,9 @@ Deploy the dashboard on your Docker server so it listens at `http://192.168.178.
    docker compose --profile agent up -d --build
    ```
 
-> **Note:** If port `9090` is already in use on `192.168.178.31` (for example by Cockpit or Prometheus), change `LABWATCH_PORT` in `.env` (e.g., `LABWATCH_PORT=9091`) and re-run `docker compose up -d`.
+> **Note:** If port `9090` is already in use on `<YOUR_SERVER_IP>` (for example by Cockpit or Prometheus), change `LABWATCH_PORT` in `.env` (e.g., `LABWATCH_PORT=9091`) and re-run `docker compose up -d`.
+>
+> **Ubuntu Snap Docker:** If `labwatch` fails with `exec /usr/local/bin/docker-entrypoint.sh: operation not permitted`, set `LABWATCH_NO_NEW_PRIVILEGES=false` in `.env` and re-run `docker compose up -d`. (Snap Docker's AppArmor confinement conflicts with `no-new-privileges:true`; running `agent/collector.py` via `systemd` directly on the host is also recommended over `--profile agent` on Snap Docker.)
 
 ## Local Development (Without Docker)
 
@@ -50,10 +53,10 @@ Deploy the dashboard on your Docker server so it listens at `http://192.168.178.
    # npm install-scripts approve better-sqlite3 && npm rebuild better-sqlite3
    ```
 
-2. (Optional) Configure an ingestion API key:
+2. Configure a required API key:
    ```bash
    cp .env.example .env
-   # Set LABWATCH_API_KEY=<your-secret> to protect POST /api/ingest
+   # Required: set LABWATCH_API_KEY=$(openssl rand -hex 32) to unlock the UI and API routes
    ```
 
 3. Run the development server:
@@ -73,12 +76,12 @@ Deploy the dashboard on your Docker server so it listens at `http://192.168.178.
 If `LABWATCH_API_KEY` is set in `.env`, send the matching `X-API-Key` header.
 
 ```bash
-curl -X POST http://192.168.178.31:9090/api/ingest \
+curl -X POST http://<YOUR_SERVER_IP>:9090/api/ingest \
   -H "Content-Type: application/json" \
   -H "X-API-Key: $LABWATCH_API_KEY" \
   -d '{
     "hostname": "ubuntu-lab01",
-    "ip_address": "192.168.178.40",
+    "ip_address": "192.0.2.40",
     "os_info": "Ubuntu 24.04.1 LTS",
     "ssh": [
       {
@@ -148,8 +151,8 @@ python3 agent/collector.py --once --dry-run --state-file /tmp/labwatch-state.jso
 
 2. Edit `/etc/labwatch/collector.env`:
    ```env
-   LABWATCH_URL=http://192.168.178.31:9090
-   LABWATCH_API_KEY=your-secret-if-enabled
+   LABWATCH_URL=http://<YOUR_SERVER_IP>:9090
+   LABWATCH_API_KEY=<YOUR_API_KEY>
    HOSTNAME=docker-srv01
    LABWATCH_INTERVAL=30
    ```
@@ -185,5 +188,5 @@ python3 agent/collector.py --once --dry-run --state-file /tmp/labwatch-state.jso
 ### Alternative: run via `cron`
 
 ```cron
-* * * * * LABWATCH_URL=http://192.168.178.31:9090 LABWATCH_API_KEY=secret HOSTNAME=$(hostname) /usr/bin/python3 /opt/labwatch/collector.py --once >> /var/log/labwatch-collector.log 2>&1
+* * * * * LABWATCH_URL=http://<YOUR_SERVER_IP>:9090 LABWATCH_API_KEY=<YOUR_API_KEY> HOSTNAME=$(hostname) /usr/bin/python3 /opt/labwatch/collector.py --once >> /var/log/labwatch-collector.log 2>&1
 ```

@@ -51,7 +51,7 @@ def test_parse_auth_log_valid_and_malformed_lines() -> None:
 
 def test_parse_ufw_log_rejects_invalid_ip_and_sanitizes() -> None:
     valid = collector.parse_ufw_log_line(
-        "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 OUT= SRC=198.51.100.9 DST=192.168.178.31 PROTO=TCP SPT=55555 DPT=22"
+        "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 OUT= SRC=198.51.100.9 DST=192.0.2.10 PROTO=TCP SPT=55555 DPT=22"
     )
     assert valid is not None
     assert valid["action"] == "BLOCK"
@@ -61,14 +61,14 @@ def test_parse_ufw_log_rejects_invalid_ip_and_sanitizes() -> None:
     # Invalid source IP rejected
     assert (
         collector.parse_ufw_log_line(
-            "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 SRC=not_an_ip DST=192.168.178.31 PROTO=TCP DPT=22"
+            "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 SRC=not_an_ip DST=192.0.2.10 PROTO=TCP DPT=22"
         )
         is None
     )
 
     # Out-of-range ports normalized safely to 0
     weird_port = collector.parse_ufw_log_line(
-        "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 SRC=198.51.100.9 DST=192.168.178.31 PROTO=TCP SPT=999999 DPT=80"
+        "2026-12-21T10:20:00Z host kernel: [UFW BLOCK] IN=eth0 SRC=198.51.100.9 DST=192.0.2.10 PROTO=TCP SPT=999999 DPT=80"
     )
     assert weird_port is not None
     assert weird_port["source_port"] == 0
@@ -87,7 +87,7 @@ def test_redos_resilience_on_crafted_sudo_line() -> None:
 def test_read_new_lines_handles_non_utf8_nulls_and_oversized_lines(tmp_path: Path) -> None:
     log_file = tmp_path / "auth.log"
     oversized = ("Dec 21 10:00:00 h1 sshd[1]: " + ("X" * 9000)) + " Failed password for root from 203.0.113.9 port 22\n"
-    normal = "Dec 21 10:00:01 h1 sshd[2]: Accepted publickey for ops from 192.168.178.50 port 51234 ssh2\n"
+    normal = "Dec 21 10:00:01 h1 sshd[2]: Accepted publickey for ops from 192.0.2.50 port 51234 ssh2\n"
     binary_garbage = b"\xff\xfe\x00Dec 21 10:00:02 h1 sshd[3]: Failed password for admin from 198.51.100.77 port 2222 ssh2\n"
 
     log_file.write_bytes(oversized.encode("utf-8") + normal.encode("utf-8") + binary_garbage)

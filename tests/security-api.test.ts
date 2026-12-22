@@ -186,10 +186,16 @@ describe("LabWatch API & Security Regression Suite", () => {
     });
 
     it("scopes collector API keys strictly to POST /api/ingest and revokes cleanly", async () => {
+      const { getDb } = await import("@/lib/db");
       const apiKeysRoute = await import("@/app/api/settings/api-keys/route");
       const ingest = await import("@/app/api/ingest/route");
       const settings = await import("@/app/api/settings/route");
       const rules = await import("@/app/api/rules/route");
+
+      const initialKeyCount = (
+        getDb().prepare(`SELECT COUNT(*) AS cnt FROM api_keys`).get() as { cnt: number }
+      ).cnt;
+      expect(initialKeyCount).toBe(0);
 
       const createRes = await apiKeysRoute.POST(
         new Request("http://localhost/api/settings/api-keys", {
@@ -516,7 +522,7 @@ describe("LabWatch API & Security Regression Suite", () => {
         "http://localhost:3000/hook",
         "http://169.254.169.254/latest/meta-data/",
         "http://10.0.0.5/internal",
-        "http://192.168.178.1/admin",
+        "http://192.168.1.1/admin",
         "http://[::1]:8000/hook",
         "file:///etc/passwd",
         "https://user:secret@discord.com/api/webhooks/123",
