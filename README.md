@@ -212,3 +212,8 @@ python3 agent/collector.py --once --dry-run --state-file /tmp/labwatch-state.jso
 ```cron
 * * * * * LABWATCH_URL=http://<YOUR_SERVER_IP>:9090 LABWATCH_API_KEY=<YOUR_API_KEY> HOSTNAME=$(hostname) /usr/bin/python3 /opt/labwatch/collector.py --once >> /var/log/labwatch-collector.log 2>&1
 ```
+
+## Security & License
+
+- See [SECURITY_AUDIT.md](SECURITY_AUDIT.md) for the full-stack security review and remediation log (14 findings addressed).
+- Released under the [MIT License](LICENSE).
